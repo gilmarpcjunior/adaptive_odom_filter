@@ -384,7 +384,8 @@ public:
         } 
 
         // measure
-        wheelMeasure << -0.705*wheelOdometry->twist.twist.linear.x, wheelOdometry->twist.twist.linear.y, wheelOdometry->twist.twist.angular.z;
+        wheelMeasure << -0.69*wheelOdometry->twist.twist.linear.x, wheelOdometry->twist.twist.linear.y, wheelOdometry->twist.twist.angular.z;
+        // wheelMeasure << -0.705*wheelOdometry->twist.twist.linear.x, wheelOdometry->twist.twist.linear.y, wheelOdometry->twist.twist.angular.z;
 
         // wheel covariance
         switch (experiment) {

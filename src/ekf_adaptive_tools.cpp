@@ -962,12 +962,12 @@ void AdaptiveOdomFilter::run(){
             // tests - state
             // **************
 
-            ROS_INFO_STREAM("\033[1;34m--- EKF STATE (X) ---\033[0m" << 
-                        "\n  Pos   : " << _X.segment(0, 3).transpose() <<
-                        "\n  Ori   : " << _X.segment(3, 3).transpose() <<
-                        "\n  Vel   : " << _X.segment(6, 3).transpose() <<
-                        "\n  AngV  : " << _X.segment(9, 3).transpose() <<
-                        "\n\033[1;34m---------------------\033[0m");
+            // ROS_INFO_STREAM("\033[1;34m--- EKF STATE (X) ---\033[0m" << 
+            //             "\n  Pos   : " << _X.segment(0, 3).transpose() <<
+            //             "\n  Ori   : " << _X.segment(3, 3).transpose() <<
+            //             "\n  Vel   : " << _X.segment(6, 3).transpose() <<
+            //             "\n  AngV  : " << _X.segment(9, 3).transpose() <<
+            //             "\n\033[1;34m---------------------\033[0m");
 
             // **************
             // test state end

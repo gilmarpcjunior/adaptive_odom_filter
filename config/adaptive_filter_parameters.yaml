@@ -2,13 +2,13 @@
  adaptive_filter:
 
   # Filter settings
-  enableFilter: true
+  enableFilter: false
   enableImu: true
   enableWheel: true
   enableLidar: true
   enableVisual: false
   filterFreq: "l"
-  freq: 20.0
+  freq: 10.0
 
   # input filter
   alpha_lidar: 0.99
@@ -16,10 +16,10 @@
 
   # gains  
   lidarG: 1 # 75
-  wheelGVx: 0.001 # 0.5  0.006 0.018 --- 0.006 , 0.05 (melhor ate agora)
+  wheelGVx: 0.15 # 0.5  0.006 0.018 --- 0.006 , 0.05 (melhor ate agora) 0.001
   wheelGVy: 1 # 0.5 0.5 ---- 1
   wheelGWz: 40 # 0.5
-  wheelOffset: 1.0e-5 # 0.5  2.0e-2  3.0e-3 --- 2.0e-2 (melhorou) 1.0e-2 (melhorou) 1e-4 (melhor ate agora)
+  wheelOffset: 1.0e-3 # 0.5  2.0e-2  3.0e-3 --- 2.0e-2 (melhorou) 1.0e-2 (melhorou) 1e-4 (melhor ate agora) 1.0e-5 
   visualG: 0.1
   imuG: 1 # 100
 
@@ -36,7 +36,7 @@
   # type of adaptative function
   lidar_type_func: 2                        # 0: linear; 1: exponential; 2: original message
   visual_type_func: 2                       # 0: linear; 1: exponential; 2: original message
-  wheel_type_func: 1                        # 0: our function; 1: original message
+  wheel_type_func: 0                        # 0: our function; 1: original message
   experiment: 0                            # 0: adaptive covariance, 1: wheel and LiDAR equal, 2: wheel > LiDAR, 3: wheel < LiDAR
 
   # type of cameras
