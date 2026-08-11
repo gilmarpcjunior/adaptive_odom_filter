@@ -1,0 +1,35 @@
+adaptive_odom_filter:
+  ros__parameters:
+    enableFilter: true
+    enableImu: false
+    enableWheel: true
+    enableLidar: true
+    enableVisual: false
+    filterFreq: "l"
+    freq: 20.0
+    alpha_lidar: 1.0
+    lidarG: 2.3490601463242973
+    wheelGVx: 0.0003991022381517846
+    wheelGVy: 0.00015785795618370512
+    wheelGWz: 1.1232438547975276
+    wheelOffset: 0.00015785795618370512
+    wheelVxScale: 1.0
+    gamma_vx: 0.0
+    gamma_omegaz: 0.0
+    delta_vx: 0.0003991022381517846
+    delta_omegaz: 1.1232438547975276
+    imuG: 0.1
+    minIntensity: 0.0
+    maxIntensity: 1.0
+    lidar_type_func: 2
+    visual_type_func: 2
+    wheel_type_func: 1
+    experiment: 0
+    camera_type: 1
+    imu_topic: "/imu/data"
+    wheel_odom_topic: "/odom"
+    lidar_odom_topic: "/Odometry"
+    filter_odom_topic: "/filter_odom"
+    rtabmap_service_topic: "/rtabmap/reset_odom_to_pose"
+    odom_frame_id: "chassis_init"
+    base_frame_id: "ekf_odom_frame"

@@ -1,0 +1,5 @@
+# Immutable final indoor evaluation bags recorded 2026-08-11
+# Exact bag directory names; evaluation-only. Never use for tuning or selection.
+110826_leminiskata_gt_01
+110826_leminiskata_gt_02
+110826_leminiskata_gt_03

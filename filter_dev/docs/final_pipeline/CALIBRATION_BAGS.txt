@@ -1,0 +1,7 @@
+# Immutable calibration/development bags recorded 2026-08-10
+# Exact bag directory names; all are allowed for source calibration and parameter selection.
+100826_lars_inside_lab_mocap_02
+100826_lars_gt_rec_01
+100826_lars_gt_rec_02
+100826_lars_gt_rec_03
+100826_lars_gt_rec_04

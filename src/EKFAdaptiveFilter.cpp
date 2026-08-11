@@ -1,7 +1,7 @@
 //=====================================================EKF-Fast-LIO2=====================================================================
 //Institutions: Federal University of Minas Gerais (UFMG), Federal University of Ouro Preto (UFOP) and Instituto Tecnológico Vale (ITV)
 //Description: This file is responsible for merging the wheel odometry with the IMU data and the Fast-LIO2 odometry.
-//Milestones: 
+//Milestones:
 //             Date: November 27, 2021
 //             Description: Initial version of the code.
 //             Members: Gilmar Pereira da Cruz Júnior and Adriano Resende
@@ -49,6 +49,7 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 
 using namespace Eigen;
@@ -111,7 +112,7 @@ private:
     double averageIntensity2;
     double averageIntensity;
 
-    // filter constructor 
+    // filter constructor
     AdaptiveOdomFilter filter;
 
     // Measure
@@ -124,9 +125,9 @@ private:
     Eigen::VectorXd X;
     Eigen::MatrixXd P;
     uint64_t publishedStateSequence;
+    AdaptiveOdomFilter::StateSnapshot stateSnapshot;
 
     Eigen::Matrix3d R_init;
-    rclcpp::Clock steady_clock_ {RCL_STEADY_TIME};
 
     std::string imu_topic_ {"/imu/data"};
     std::string wheel_odom_topic_ {"/odom_with_cov"};
@@ -140,10 +141,9 @@ private:
     std::string rtabmap_service_topic_ {"/rtabmap/reset_odom_to_pose"};
     std::string odom_frame_id_ {"chassis_init"};
     std::string base_frame_id_ {"ekf_odom_frame"};
-
-    double steady_now() const {
-        return steady_clock_.now().seconds();
-    }
+    bool diagnostics_enabled_{false};
+    std::string diagnostics_path_;
+    std::string diagnostics_configuration_hash_;
 
     // --- tiny helpers ---
     static builtin_interfaces::msg::Time toStampFromSec(double sec) {
@@ -164,6 +164,9 @@ public:
     bool enableWheel;
     bool enableLidar;
     bool enableVisual;
+    bool wheelUseVx;
+    bool wheelUseWz;
+    double measurementReorderWindowSec;
 
     double freq;
 
@@ -186,7 +189,7 @@ public:
     float delta_vx;
     float delta_omegaz;
 
-    double minIntensity; 
+    double minIntensity;
     double maxIntensity;
 
     int lidar_type_func;
@@ -197,7 +200,7 @@ public:
 
     std::string filterFreq;
 
-    
+
     AdaptiveOdomFilterNode() : rclcpp::Node("adaptive_odom_filter")
     {
         initialization();
@@ -227,7 +230,7 @@ public:
         alpha_visual = 0.98;
         alpha_lidar = 0.98;
 
-        // filter 
+        // filter
         freq = 200.0;
 
         // boolean
@@ -290,6 +293,8 @@ public:
         filter.enableWheel = enableWheel;
         filter.enableLidar = enableLidar;
         filter.enableVisual = enableVisual;
+        filter.wheelUseVx = wheelUseVx;
+        filter.wheelUseWz = wheelUseWz;
         filter.lidar_type_func = lidar_type_func;
         filter.visual_type_func = visual_type_func;
         filter.wheel_type_func = wheel_type_func;
@@ -299,7 +304,8 @@ public:
         }
 
         filter.freq = freq;
-        
+        filter.measurementReorderWindowSec = measurementReorderWindowSec;
+
         filter.wheelGVx = wheelGVx;
         filter.wheelGVy = wheelGVy;
         filter.wheelGWz = wheelGWz;
@@ -320,9 +326,10 @@ public:
         filter.maxIntensity = maxIntensity;
         filter.experiment = experiment;
 
-        filter.lidar_type_func  = lidar_type_func; 
+        filter.lidar_type_func  = lidar_type_func;
         filter.visual_type_func = visual_type_func;
-        filter.wheel_type_func  = wheel_type_func; 
+        filter.wheel_type_func  = wheel_type_func;
+        filter.configure_diagnostics(diagnostics_enabled_, diagnostics_path_, diagnostics_configuration_hash_);
     }
 
     void ros_initialization(){
@@ -349,7 +356,7 @@ public:
             subCamRgb = this->create_subscription<sensor_msgs::msg::Image>(
                 color_camera_topic_, rclcpp::SensorDataQoS(), std::bind(&AdaptiveOdomFilterNode::camRgbHandler, this, _1));
         }
-            
+
         // Publisher
         pubFilteredOdometry = this->create_publisher<nav_msgs::msg::Odometry> (filter_odom_topic_, 5);
         const double publish_hz = std::max(freq, 1.0);
@@ -378,8 +385,6 @@ public:
     // callbacks
     //----------
     void imuHandler(const sensor_msgs::msg::Imu::ConstSharedPtr& imuIn){
-        double timeL = steady_now();
-
         const auto& qmsg = imuIn->orientation;
         tf2::Quaternion q(qmsg.x, qmsg.y, qmsg.z, qmsg.w);
         tf2::Matrix3x3 m(q);
@@ -397,9 +402,9 @@ public:
             imuTimeLast = imuTimeCurrent + 0.001;
             imuActivated = true;
             R_init = R_curr;
-        }       
+        }
 
-        // roll, pitch and yaw 
+        // roll, pitch and yaw
         double roll, pitch, yaw;
         R_new = R_init.transpose()*R_curr;
         tf2::Matrix3x3 m_temp(
@@ -410,7 +415,7 @@ public:
 
         // measure
         imuMeasure.block(0,0,3,1) << imuIn->linear_acceleration.x, imuIn->linear_acceleration.y, imuIn->linear_acceleration.z;
-        imuMeasure.block(3,0,3,1) << imuIn->angular_velocity.x, imuIn->angular_velocity.y, imuIn->angular_velocity.z; 
+        imuMeasure.block(3,0,3,1) << imuIn->angular_velocity.x, imuIn->angular_velocity.y, imuIn->angular_velocity.z;
         imuMeasure.block(6,0,3,1) << roll, pitch, yaw;
 
         // covariance
@@ -430,101 +435,74 @@ public:
         imu_dt = imuTimeCurrent - imuTimeLast;
 
         // header
-        double timediff = steady_now() - timeL + imuTimeCurrent;
         {
             std::lock_guard<std::mutex> lock(outputMutex);
             headerI = imuIn->header;
-            headerI.stamp = toStampFromSec(timediff);
         }
 
         // correction stage aqui
-        filter.correction_imu_data(imuMeasure, E_imu, imu_dt);
+        filter.correction_imu_data(imuMeasure, E_imu, imu_dt, imuTimeCurrent);
     }
 
     void wheelOdometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr& wheelOdometry){
-        double timeL = steady_now();
-    
+
         // time
-        if (wheelActivated){
-            wheelTimeLast    = wheelTimeCurrent;
-            wheelTimeCurrent = rclcpp::Time(wheelOdometry->header.stamp).seconds();
-        }else{
-            wheelTimeCurrent = rclcpp::Time(wheelOdometry->header.stamp).seconds();
-            wheelTimeLast    = wheelTimeCurrent;
-            wheelActivated   = true;
-            return;
-        }
-    
-        wheel_dt = wheelTimeCurrent - wheelTimeLast;
-    
+        wheelTimeCurrent = rclcpp::Time(wheelOdometry->header.stamp).seconds();
+        wheelActivated = true;
+        wheel_dt = 0.0;
+
         const double vx = wheelVxScale * wheelOdometry->twist.twist.linear.x;
         const double vy = wheelOdometry->twist.twist.linear.y;
         const double wz = wheelOdometry->twist.twist.angular.z;
 
-        if (wheel_dt <= 1e-4)
-            return;
-    
         wheelMeasure << vx, vy, wz;
-    
+
         E_wheel.setZero();
         E_wheel(0,0) = wheelGVx > 0.0f ? wheelGVx : 0.1;
         E_wheel(1,1) = wheelGVy > 0.0f ? wheelGVy : 0.01;
         E_wheel(2,2) = wheelGWz > 0.0f ? wheelGWz : 0.2;
-    
+
         // header
-        double timediff = steady_now() - timeL + wheelTimeCurrent;
         {
             std::lock_guard<std::mutex> lock(outputMutex);
             headerW = wheelOdometry->header;
-            headerW.stamp = toStampFromSec(timediff);
         }
-    
+
         // correction
-        filter.correction_wheel_data(wheelMeasure, E_wheel, wheel_dt, imuMeasure(5));
+        filter.correction_wheel_data(wheelMeasure, E_wheel, wheel_dt, std::numeric_limits<double>::quiet_NaN(), wheelTimeCurrent);
     }
-    
-    
+
+
     void laserOdometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr& laserOdometry){
-        double timeL = steady_now();
-    
+
         double stamp_sec = rclcpp::Time(laserOdometry->header.stamp).seconds();
-    
+
         // time
-        if (!lidarActivated) {
-            lidarActivated   = true;
-            lidarTimeLast    = stamp_sec;
-            lidarTimeCurrent = stamp_sec;
-            return;
-        }
-    
-        lidarTimeLast    = lidarTimeCurrent;
+        lidarActivated = true;
         lidarTimeCurrent = stamp_sec;
-        lidar_dt         = lidarTimeCurrent - lidarTimeLast;
-    
-        if (lidar_dt <= 1e-4)
-            return;
-    
+        lidar_dt = 0.0;
+
         // rpy
         double roll, pitch, yaw;
         const auto& qmsg = laserOdometry->pose.pose.orientation;
         tf2::Quaternion q(qmsg.x, qmsg.y, qmsg.z, qmsg.w);
         tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
-    
+
         // measure
         lidarMeasure.block(0,0,3,1) << laserOdometry->pose.pose.position.x,
                                        laserOdometry->pose.pose.position.y,
                                        laserOdometry->pose.pose.position.z;
         lidarMeasure.block(3,0,3,1) << roll, pitch, yaw;
-    
+
         // gate
         static bool have_last_lidar = false;
         static Eigen::Vector3d last_pos;
-    
+
         Eigen::Vector3d curr_pos(
             laserOdometry->pose.pose.position.x,
             laserOdometry->pose.pose.position.y,
             laserOdometry->pose.pose.position.z);
-    
+
         if (have_last_lidar) {
             double dx = (curr_pos - last_pos).norm();
             if (dx > 5.0) {
@@ -534,7 +512,7 @@ public:
         }
         last_pos        = curr_pos;
         have_last_lidar = true;
-    
+
         E_lidar.setZero();
         bool has_pose_covariance = false;
         for (int i = 0; i < 6; ++i) {
@@ -556,43 +534,34 @@ public:
             E_lidar(4,4) = 40.0*laserOdometry->twist.covariance[28] + 30.0;
             E_lidar(5,5) = laserOdometry->twist.covariance[35];
         }
-    
+
         double corner = double(laserOdometry->twist.twist.linear.x);
         double surf   = double(laserOdometry->twist.twist.angular.x);
-    
+
         // header
-        double timediff = steady_now() - timeL + lidarTimeCurrent;
         {
             std::lock_guard<std::mutex> lock(outputMutex);
             headerL = laserOdometry->header;
-            headerL.stamp = toStampFromSec(timediff);
         }
-    
-        // correction
-        filter.correction_lidar_data(lidarMeasure, E_lidar, lidar_dt, corner, surf, !has_pose_covariance);
-    }    
-        
-    void visualOdometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr& visualOdometry){
-        if (camera_type == 1){ 
-            double timeV = steady_now();
 
-            if (visualActivated){
-                visualTimeLast = visualTimeCurrent;
-                visualTimeCurrent = rclcpp::Time(visualOdometry->header.stamp).seconds();
-            }else{
-                visualTimeCurrent = rclcpp::Time(visualOdometry->header.stamp).seconds();
-                visualTimeLast = visualTimeCurrent + 0.01;
-                visualActivated = true;
-            }  
-            
-            // roll, pitch and yaw 
+        // correction
+        filter.correction_lidar_data(lidarMeasure, E_lidar, lidar_dt, corner, surf, !has_pose_covariance, lidarTimeCurrent);
+    }
+
+    void visualOdometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr& visualOdometry){
+        if (camera_type == 1){
+            visualTimeCurrent = rclcpp::Time(visualOdometry->header.stamp).seconds();
+            visualTimeLast = visualTimeCurrent;
+            visualActivated = true;
+
+            // roll, pitch and yaw
             double roll, pitch, yaw;
             const auto& qmsg = visualOdometry->pose.pose.orientation;
             tf2::Quaternion q(qmsg.x, qmsg.y, qmsg.z, qmsg.w);
             tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
 
             visualMeasure.block(0,0,3,1) << visualOdometry->pose.pose.position.x, visualOdometry->pose.pose.position.y, visualOdometry->pose.pose.position.z;
-            visualMeasure.block(3,0,3,1) << roll, pitch, yaw;    
+            visualMeasure.block(3,0,3,1) << roll, pitch, yaw;
 
             // covariance (top-left 3x3)
             E_visual(0,0) = visualOdometry->pose.covariance[0];
@@ -606,21 +575,19 @@ public:
             E_visual(2,2) = visualOdometry->pose.covariance[8];
 
             // time
-            visual_dt = visualTimeCurrent - visualTimeLast;
+            visual_dt = 0.0;
 
             // header
-            double timediff = steady_now() - timeV + visualTimeCurrent;
             {
                 std::lock_guard<std::mutex> lock(outputMutex);
                 headerV = visualOdometry->header;
-                headerV.stamp = toStampFromSec(timediff);
             }
-            
+
             // compute average intensity
             averageIntensity = (averageIntensity1 + averageIntensity2)/2.0;
 
             //New measure
-            filter.correction_visual_data(visualMeasure, E_visual, visual_dt, averageIntensity);
+            filter.correction_visual_data(visualMeasure, E_visual, visual_dt, averageIntensity, visualTimeCurrent);
         }
     }
 
@@ -633,7 +600,7 @@ public:
                 visualOdometry->pose.pose.position.y == 0 &&
                 visualOdometry->pose.pose.position.z == 0)
             {
-                // reset pose 
+                // reset pose
                 auto req = std::make_shared<rtabmap_msgs::srv::ResetPose::Request>();
                 req->x = visualOdometry->pose.pose.position.x;
                 req->y = visualOdometry->pose.pose.position.y;
@@ -657,25 +624,18 @@ public:
                 }
                 (void)srv_client_rgbd->async_send_request(req);
             }else{
-                double timeV = steady_now();
+                    visualTimeCurrent = rclcpp::Time(visualOdometry->header.stamp).seconds();
+                visualTimeLast = visualTimeCurrent;
+                visualActivated = true;
 
-                if (visualActivated){
-                    visualTimeLast = visualTimeCurrent;
-                    visualTimeCurrent = rclcpp::Time(visualOdometry->header.stamp).seconds();
-                }else{
-                    visualTimeCurrent = rclcpp::Time(visualOdometry->header.stamp).seconds();
-                    visualTimeLast = visualTimeCurrent + 0.01;
-                    visualActivated = true;
-                }  
-                
-                // roll, pitch and yaw 
+                // roll, pitch and yaw
                 double roll, pitch, yaw;
                 const auto& qmsg = visualOdometry->pose.pose.orientation;
                 tf2::Quaternion q(qmsg.x, qmsg.y, qmsg.z, qmsg.w);
                 tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
 
                 visualMeasure.block(0,0,3,1) << visualOdometry->pose.pose.position.x, visualOdometry->pose.pose.position.y, visualOdometry->pose.pose.position.z;
-                visualMeasure.block(3,0,3,1) << roll, pitch, yaw;    
+                visualMeasure.block(3,0,3,1) << roll, pitch, yaw;
 
                 // covariance (top-left 3x3)
                 E_visual(0,0) = visualOdometry->pose.covariance[0];
@@ -689,19 +649,17 @@ public:
                 E_visual(2,2) = visualOdometry->pose.covariance[8];
 
                 // time
-                visual_dt = visualTimeCurrent - visualTimeLast;
+                visual_dt = 0.0;
 
                 // header
-                double timediff = steady_now() - timeV + visualTimeCurrent;
                 {
                     std::lock_guard<std::mutex> lock(outputMutex);
                     headerV = visualOdometry->header;
-                    headerV.stamp = toStampFromSec(timediff);
                 }
-                
+
                 //New measure
-                filter.correction_visual_data(visualMeasure, E_visual, visual_dt, averageIntensity);
-            }            
+                filter.correction_visual_data(visualMeasure, E_visual, visual_dt, averageIntensity, visualTimeCurrent);
+            }
         }
     }
 
@@ -783,19 +741,20 @@ public:
             return;
         }
 
-        char update_model = '\0';
-        const uint64_t state_sequence = filter.get_state(X, P, update_model);
-        if (state_sequence == 0 || state_sequence == publishedStateSequence || update_model == '\0') {
+        filter.get_state_snapshot(stateSnapshot);
+        if (stateSnapshot.sequence == 0 ||
+            stateSnapshot.sequence == publishedStateSequence ||
+            stateSnapshot.update_model == '\0') {
             return;
         }
 
-        publishedStateSequence = state_sequence;
-        publish_odom(update_model);
+        publishedStateSequence = stateSnapshot.sequence;
+        publish_odom(stateSnapshot);
     }
 
-    void publish_odom(char model){
+    void publish_odom(const AdaptiveOdomFilter::StateSnapshot &snapshot){
         std::lock_guard<std::mutex> lock(outputMutex);
-        switch(model){
+        switch(snapshot.update_model){
                 case 'i':
                     filteredOdometry.header = headerI;
                     break;
@@ -809,45 +768,46 @@ public:
                     filteredOdometry.header = headerV;
                     break;
             }
-        
+
+        filteredOdometry.header.stamp = toStampFromSec(snapshot.timestamp);
         filteredOdometry.header.frame_id = odom_frame_id_;
         filteredOdometry.child_frame_id = base_frame_id_;
 
         tf2::Quaternion q;
-        q.setRPY (X(3), X(4), X(5));
+        q.setRPY (snapshot.state(3), snapshot.state(4), snapshot.state(5));
         geometry_msgs::msg::Quaternion geoQuat = tf2::toMsg(q);
 
         // pose
         filteredOdometry.pose.pose.orientation = geoQuat;
-        filteredOdometry.pose.pose.position.x = X(0); 
-        filteredOdometry.pose.pose.position.y = X(1);
-        filteredOdometry.pose.pose.position.z = X(2);
+        filteredOdometry.pose.pose.position.x = snapshot.state(0);
+        filteredOdometry.pose.pose.position.y = snapshot.state(1);
+        filteredOdometry.pose.pose.position.z = snapshot.state(2);
 
         // pose convariance
         int k = 0;
         for (int i = 0; i < 6; i++){
             for (int j = 0; j < 6; j++){
-                filteredOdometry.pose.covariance[k] = P(i,j);
+                filteredOdometry.pose.covariance[k] = snapshot.covariance(i,j);
                 k++;
             }
-        }      
+        }
 
         // twist
-        filteredOdometry.twist.twist.linear.x = X(6);
-        filteredOdometry.twist.twist.linear.y = X(7);
-        filteredOdometry.twist.twist.linear.z = X(8);
-        filteredOdometry.twist.twist.angular.x = X(9);
-        filteredOdometry.twist.twist.angular.y = X(10);
-        filteredOdometry.twist.twist.angular.z = X(11);
+        filteredOdometry.twist.twist.linear.x = snapshot.state(6);
+        filteredOdometry.twist.twist.linear.y = snapshot.state(7);
+        filteredOdometry.twist.twist.linear.z = snapshot.state(8);
+        filteredOdometry.twist.twist.angular.x = snapshot.state(9);
+        filteredOdometry.twist.twist.angular.y = snapshot.state(10);
+        filteredOdometry.twist.twist.angular.z = snapshot.state(11);
 
         // twist convariance
         k = 0;
         for (int i = 6; i < 12; i++){
             for (int j = 6; j < 12; j++){
-                filteredOdometry.twist.covariance[k] = P(i,j);
+                filteredOdometry.twist.covariance[k] = snapshot.covariance(i,j);
                 k++;
             }
-        } 
+        }
 
         pubFilteredOdometry->publish(filteredOdometry);
     }
@@ -855,16 +815,24 @@ public:
 public:
     // ----------------- parameter loading (minimal change) -----------------
     void load_parameters()
-    {   
+    {
         // Declare with defaults (ROS 2 style). Use flat names.
         this->declare_parameter<bool>("enableFilter", false);
         this->declare_parameter<bool>("enableImu", false);
         this->declare_parameter<bool>("enableWheel", false);
         this->declare_parameter<bool>("enableLidar", false);
         this->declare_parameter<bool>("enableVisual", false);
+        this->declare_parameter<double>("measurement_reorder_window_sec", 0.05);
+        this->declare_parameter<bool>("wheel_use_vx", true);
+        this->declare_parameter<bool>("wheel_use_wz", true);
+        this->declare_parameter<bool>("diagnostics_enabled", false);
+        this->declare_parameter<std::string>("diagnostics_path", std::string(""));
+        this->declare_parameter<std::string>("diagnostics_configuration_hash", std::string(""));
 
         this->declare_parameter<std::string>("filterFreq", std::string("l"));
         this->declare_parameter<double>("freq", 200.0);
+        this->declare_parameter<double>("process_accel_noise_density", 0.01);
+        this->declare_parameter<double>("process_angular_accel_noise_density", 0.01);
 
         this->declare_parameter<float>("wheelGVx", 0.1f);
         this->declare_parameter<float>("wheelGVy", 1.0f);
@@ -905,16 +873,29 @@ public:
         this->declare_parameter<std::string>("rtabmap_service_topic", rtabmap_service_topic_);
         this->declare_parameter<std::string>("odom_frame_id", odom_frame_id_);
         this->declare_parameter<std::string>("base_frame_id", base_frame_id_);
-        
+
         // Get values
         enableFilter = this->get_parameter("enableFilter").as_bool();
         enableImu    = this->get_parameter("enableImu").as_bool();
+        if (enableImu) {
+            RCLCPP_WARN(this->get_logger(),
+                        "Raw Livox IMU has no valid attitude estimate; forcing enableImu=false for Gate 1.");
+            enableImu = false;
+        }
         enableWheel  = this->get_parameter("enableWheel").as_bool();
         enableLidar  = this->get_parameter("enableLidar").as_bool();
         enableVisual = this->get_parameter("enableVisual").as_bool();
+        measurementReorderWindowSec = this->get_parameter("measurement_reorder_window_sec").as_double();
+        wheelUseVx = this->get_parameter("wheel_use_vx").as_bool();
+        wheelUseWz = this->get_parameter("wheel_use_wz").as_bool();
+        diagnostics_enabled_ = this->get_parameter("diagnostics_enabled").as_bool();
+        diagnostics_path_ = this->get_parameter("diagnostics_path").as_string();
+        diagnostics_configuration_hash_ = this->get_parameter("diagnostics_configuration_hash").as_string();
 
         filterFreq = this->get_parameter("filterFreq").as_string();
         freq       = this->get_parameter("freq").as_double();
+        filter.processAccelNoiseDensity = this->get_parameter("process_accel_noise_density").as_double();
+        filter.processAngularAccelNoiseDensity = this->get_parameter("process_angular_accel_noise_density").as_double();
 
         wheelGVx = this->get_parameter("wheelGVx").as_double();
         wheelGVy = this->get_parameter("wheelGVy").as_double();
@@ -960,7 +941,7 @@ public:
 
 
 //-----------------------------
-// Main 
+// Main
 //-----------------------------
 int main(int argc, char** argv)
 {

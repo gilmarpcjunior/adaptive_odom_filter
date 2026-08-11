@@ -57,6 +57,12 @@ target_link_libraries(EKFAdaptiveFilter adaptive_odom_filter)
 ament_target_dependencies(EKFAdaptiveFilter ${adaptive_odom_filter_dependencies})
 
 add_executable(adaptive_odom_filter_node src/EKFAdaptiveFilter.cpp)
+add_executable(adaptive_odom_filter_trace_smoke tests_diagnostic_trace_smoke.cpp)
+add_executable(adaptive_odom_filter_execution_smoke tests_execution_contract_smoke.cpp)
+target_link_libraries(adaptive_odom_filter_execution_smoke adaptive_odom_filter)
+ament_target_dependencies(adaptive_odom_filter_execution_smoke ${adaptive_odom_filter_dependencies})
+target_link_libraries(adaptive_odom_filter_trace_smoke adaptive_odom_filter)
+ament_target_dependencies(adaptive_odom_filter_trace_smoke ${adaptive_odom_filter_dependencies})
 target_link_libraries(adaptive_odom_filter_node adaptive_odom_filter)
 ament_target_dependencies(adaptive_odom_filter_node ${adaptive_odom_filter_dependencies})
 
@@ -67,6 +73,9 @@ ament_target_dependencies(EKFRobustAdaptiveFilter ${adaptive_odom_filter_depende
 install(PROGRAMS
   scripts/fake_odometry_path.py
   scripts/computational_analysis.py
+  scripts/corrected_wheel_odometry.py
+  scripts/replay_final_pipeline.sh
+  scripts/smoke_test_final_replay.sh
   optimization/bayesian_filter_optimizer.py
   DESTINATION lib/${PROJECT_NAME}
 )

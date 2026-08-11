@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "generated_on": "2026-08-11",
+  "policy": "The groups are disjoint and immutable. The final group is evaluation-only from this manifest onward. No Optuna, covariance fitting, gamma/delta fitting, search-range modification, or parameter selection may read FINAL_INDOOR_EVALUATION entries.",
+  "groups": {
+    "CALIBRATION_DEVELOPMENT": [
+      {
+        "alias": "inside_lab_mocap_02",
+        "bag_name": "100826_lars_inside_lab_mocap_02",
+        "recording_date": "2026-08-10",
+        "role": "CALIBRATION_DEVELOPMENT",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_inside_lab_mocap_02",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_inside_lab_mocap_02/metadata.yaml",
+        "metadata_sha256": "310ef32737b6a9326d2c24d77257fe60ca57aff74926d68f12b188e216767481",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_inside_lab_mocap_02/100826_lars_inside_lab_mocap_02_0.mcap",
+        "data_sha256": "14efef1e8e13c14fdc929d081fa7645a733a262951f657579fa6d6ac2c2c1934",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": true
+      },
+      {
+        "alias": "gt_rec_01",
+        "bag_name": "100826_lars_gt_rec_01",
+        "recording_date": "2026-08-10",
+        "role": "CALIBRATION_DEVELOPMENT",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_01",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_01/metadata.yaml",
+        "metadata_sha256": "7ac1f2ff90da95cb6fd0ea20c9d7afdea1dd4c35bb527e2946c50987f7bbc8e7",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_01/100826_lars_gt_rec_01_0.mcap",
+        "data_sha256": "e88a2cbb8af966db73e3b088a6f50f1a6138cf0c597da0ed3d5fb5364e790339",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": true
+      },
+      {
+        "alias": "gt_rec_02",
+        "bag_name": "100826_lars_gt_rec_02",
+        "recording_date": "2026-08-10",
+        "role": "CALIBRATION_DEVELOPMENT",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_02",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_02/metadata.yaml",
+        "metadata_sha256": "245c19b9ab89e2fe8efec09ccda264586309eef0df47c7f02baf0f33f59a48fa",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_02/100826_lars_gt_rec_02_0.mcap",
+        "data_sha256": "add83934d01694b6441f1ba5064cd98bde619feb0a0c701bf27a3ac60fd922f7",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": true
+      },
+      {
+        "alias": "gt_rec_03",
+        "bag_name": "100826_lars_gt_rec_03",
+        "recording_date": "2026-08-10",
+        "role": "CALIBRATION_DEVELOPMENT",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_03",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_03/metadata.yaml",
+        "metadata_sha256": "a2eb7c753730aa2a965589963e84f1a03c3beb8ff0287ca07a3e1113f10e2258",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_03/100826_lars_gt_rec_03_0.mcap",
+        "data_sha256": "62f61bee44290a20079f977997ce71b289c891d89750a148dfbe830829d8a46d",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": true
+      },
+      {
+        "alias": "gt_rec_04",
+        "bag_name": "100826_lars_gt_rec_04",
+        "recording_date": "2026-08-10",
+        "role": "CALIBRATION_DEVELOPMENT",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_04",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_04/metadata.yaml",
+        "metadata_sha256": "baa2121d20c90251598460aa81ad999a7164e8a961d753e0428b5d0a165680eb",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_04/100826_lars_gt_rec_04_0.mcap",
+        "data_sha256": "785ed06fd90441ac29ad70835f06320b1ebd5a079cc4318feed1cf8d8f3bef99",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": true
+      }
+    ],
+    "FINAL_INDOOR_EVALUATION": [
+      {
+        "alias": "leminiskata_gt_01",
+        "bag_name": "110826_leminiskata_gt_01",
+        "recording_date": "2026-08-11",
+        "role": "FINAL_INDOOR_EVALUATION",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_01",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_01/metadata.yaml",
+        "metadata_sha256": "da6ba37b718acfef17415a7b51e1d8c8592eed28096d7c63b533770fcfb14052",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_01/110826_leminiskata_gt_01_0.mcap",
+        "data_sha256": "b02841691834b39b6397ba9910291859862c9378c0943a64200805e2ebe9e681",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": false
+      },
+      {
+        "alias": "leminiskata_gt_02",
+        "bag_name": "110826_leminiskata_gt_02",
+        "recording_date": "2026-08-11",
+        "role": "FINAL_INDOOR_EVALUATION",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_02",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_02/metadata.yaml",
+        "metadata_sha256": "4dd2c6f48aba130c99fa6a062721cf32cffc2e5c0ae1ffe81d8e5fec7d533f0a",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_02/110826_leminiskata_gt_02_0.mcap",
+        "data_sha256": "0132c85e1712116b8309c5ce2780d25be313fb2102a8e423ea4ac3fb64399a88",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": false
+      },
+      {
+        "alias": "leminiskata_gt_03",
+        "bag_name": "110826_leminiskata_gt_03",
+        "recording_date": "2026-08-11",
+        "role": "FINAL_INDOOR_EVALUATION",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03/metadata.yaml",
+        "metadata_sha256": "07732c3cf4c1fc67d1520604ad8bc1bc1baabd70de117686cf06bed4b41464ae",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03/110826_leminiskata_gt_03_0.mcap",
+        "data_sha256": "267c015492fb17655319bfa9fb382e2ac2bfd4748a4067bc4ce22f8708d38130",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": false
+      }
+    ]
+  },
+  "excluded_recordings_2026_08_10": {
+    "reason": "not in the appropriate complete GT + four-raw-wheel calibration pool used by the prior qualification pass",
+    "names": [
+      "100826_lars_inside_lab_mocap_01",
+      "100826_lars_inside_lab_01",
+      "100826_lars_inside_lab_02",
+      "100826_lars_inside_lab_03",
+      "100826_lars_inside_lab_04",
+      "100826_lars_outside_lab_01",
+      "100826_lars_outside_lab_02"
+    ]
+  },
+  "guards": {
+    "final_bag_paths_must_not_appear_in_tuning_inputs": true,
+    "final_bag_paths_must_not_appear_in_calibration_outputs": true,
+    "recorded_odom_must_be_excluded_during_replay": true,
+    "optuna_run_by_this_task": false
+  }
+}
