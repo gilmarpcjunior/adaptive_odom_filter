@@ -1,0 +1,42 @@
+# FINAL INDOOR FILTER — FROZEN 2026-08-11
+# Selected mode: fixed fusion, Study F trial 46. Do not retune from locked bags.
+adaptive_odom_filter:
+  ros__parameters:
+    enableFilter: true
+    enableImu: false
+    enableWheel: true
+    enableLidar: true
+    enableVisual: false
+    measurement_reorder_window_sec: 0.05
+    wheel_use_vx: true
+    wheel_use_wz: true
+    filterFreq: "l"
+    freq: 20.0
+    process_accel_noise_density: 0.006513007615711607
+    process_angular_accel_noise_density: 0.004294324547734237
+    alpha_lidar: 1.0
+    lidarG: 0.6651025203900085
+    wheelGVx: 0.004671319625141947
+    wheelGVy: 1.0
+    wheelGWz: 0.19538934916436668
+    wheelOffset: 1.0
+    wheelVxScale: 1.0
+    gamma_vx: 0.0
+    gamma_omegaz: 0.0
+    delta_vx: 0.004671319625141947
+    delta_omegaz: 0.19538934916436668
+    imuG: 0.1
+    minIntensity: 0.0
+    maxIntensity: 1.0
+    lidar_type_func: 2
+    visual_type_func: 2
+    wheel_type_func: 1
+    experiment: 0
+    camera_type: 1
+    imu_topic: "/livox/imu"
+    wheel_odom_topic: "/corrected_wheel/odom"
+    lidar_odom_topic: "/Odometry"
+    filter_odom_topic: "/filter_odom"
+    rtabmap_service_topic: "/rtabmap/reset_odom_to_pose"
+    odom_frame_id: "chassis_init"
+    base_frame_id: "ekf_odom_frame"
