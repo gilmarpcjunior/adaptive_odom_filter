@@ -1,1361 +1,1885 @@
-//=====================================================EKF-Fast-LIO2=====================================================================
-//Institutions: Federal University of Minas Gerais (UFMG), Federal University of Ouro Preto (UFOP) and Instituto Tecnológico Vale (ITV)
-//Description: This file is responsible for merging the wheel odometry with the IMU data and the Fast-LIO2 odometry.
-//Milestones: 
-//
-//             Date: September 22, 2025
-//             Description: New version of the code including visual odometry measurement.
-//             Members: Gilmar Pereira da Cruz Júnior and Gabriel Malaquias
-//             E-mails: gilmarpcruzjunior@gmail.com, gmdeoliveira@ymail.com
-//=======================================================================================================================================
-
 #include <adaptive_odom_filter/ekf_adaptive_tools.h>
-#include <adaptive_odom_filter/alphaBetaFilter.h>
+
+#include <Eigen/Eigenvalues>
+#include <unsupported/Eigen/MatrixFunctions>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
 #include <iomanip>
 #include <sstream>
-#include <rclcpp/rclcpp.hpp>
-#include <Eigen/Eigenvalues>
+#include <stdexcept>
 
-using namespace Eigen;
-using namespace std;
+namespace adaptive_odom_filter {
+namespace {
+
+constexpr double kSymTol = 1.0e-9;
+constexpr double kPsdTol = 1.0e-10;
+constexpr double kSMin = 1.0e-14;
+constexpr double kConditionLimit = 1.0e12;
+constexpr double kPi = 3.141592653589793238462643383279502884;
+
+inline double wrap_angle(double value)
+{
+  return std::atan2(std::sin(value), std::cos(value));
+}
+
+void json_num(std::ostream &out, double value)
+{
+  if (std::isfinite(value)) {
+    out << std::setprecision(17) << value;
+  } else {
+    out << "null";
+  }
+}
+
+void json_string(std::ostream &out, const std::string &value)
+{
+  out << '"';
+  for (const char c : value) {
+    if (c == '"' || c == '\\') {
+      out << '\\';
+    }
+    out << c;
+  }
+  out << '"';
+}
+
+void json_optional_u64(std::ostream &out, const std::optional<std::uint64_t> &value)
+{
+  if (value) {
+    out << *value;
+  } else {
+    out << "null";
+  }
+}
+
+void json_vector(std::ostream &out, const Eigen::VectorXd &value)
+{
+  out << '[';
+  for (Eigen::Index i = 0; i < value.size(); ++i) {
+    if (i) out << ',';
+    json_num(out, value(i));
+  }
+  out << ']';
+}
+
+void json_matrix(std::ostream &out, const Eigen::MatrixXd &value)
+{
+  out << '[';
+  for (Eigen::Index i = 0; i < value.rows(); ++i) {
+    if (i) out << ',';
+    out << '[';
+    for (Eigen::Index j = 0; j < value.cols(); ++j) {
+      if (j) out << ',';
+      json_num(out, value(i, j));
+    }
+    out << ']';
+  }
+  out << ']';
+}
+
+bool validate_psd(const Eigen::MatrixXd &input, Eigen::MatrixXd &output, double floor)
+{
+  if (input.rows() <= 0 || input.rows() != input.cols() || !input.allFinite()) {
+    return false;
+  }
+  const double scale = 1.0 + input.norm();
+  if ((input - input.transpose()).norm() > kSymTol * scale) {
+    return false;
+  }
+  const Eigen::MatrixXd symmetric = 0.5 * (input + input.transpose());
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(symmetric);
+  if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite()) {
+    return false;
+  }
+  if (solver.eigenvalues().minCoeff() < -kPsdTol * scale || solver.eigenvalues().maxCoeff() <= 0.0) {
+    return false;
+  }
+  output = symmetric;
+  if (floor > 0.0) {
+    const Eigen::VectorXd eigenvalues = solver.eigenvalues().cwiseMax(floor);
+    output = solver.eigenvectors() * eigenvalues.asDiagonal() * solver.eigenvectors().transpose();
+    output = 0.5 * (output + output.transpose());
+  }
+  return output.allFinite();
+}
+
+struct ArcTerms {
+  double sinc{1.0};
+  double cosc{0.0};
+  double dsinc{0.0};
+  double dcosc{0.5};
+};
+
+ArcTerms arc_terms(double angle)
+{
+  ArcTerms terms;
+  if (std::abs(angle) < 1.0e-4) {
+    const double a2 = angle * angle;
+    const double a3 = a2 * angle;
+    const double a4 = a2 * a2;
+    const double a5 = a4 * angle;
+    terms.sinc = 1.0 - a2 / 6.0 + a4 / 120.0;
+    terms.cosc = angle / 2.0 - a3 / 24.0 + a5 / 720.0;
+    terms.dsinc = -angle / 3.0 + a3 / 30.0 - a5 / 840.0;
+    terms.dcosc = 0.5 - a2 / 8.0 + a4 / 144.0;
+  } else {
+    terms.sinc = std::sin(angle) / angle;
+    terms.cosc = (1.0 - std::cos(angle)) / angle;
+    terms.dsinc = (angle * std::cos(angle) - std::sin(angle)) / (angle * angle);
+    terms.dcosc = (angle * std::sin(angle) - (1.0 - std::cos(angle))) / (angle * angle);
+  }
+  return terms;
+}
+
+Eigen::Matrix3d rpy_rotation(const Eigen::Vector3d &rpy)
+{
+  return Eigen::AngleAxisd(rpy.z(), Eigen::Vector3d::UnitZ()).toRotationMatrix() *
+         Eigen::AngleAxisd(rpy.y(), Eigen::Vector3d::UnitY()).toRotationMatrix() *
+         Eigen::AngleAxisd(rpy.x(), Eigen::Vector3d::UnitX()).toRotationMatrix();
+}
+
+// Small self-contained SHA-256 implementation. It keeps configuration and
+// canonical trace identity independent of platform hash implementations.
+class Sha256 {
+public:
+  Sha256()
+  : state_{0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+           0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u} {}
+
+  void update(std::string_view data)
+  {
+    for (const unsigned char byte : data) {
+      buffer_[buffer_length_++] = byte;
+      if (buffer_length_ == 64) {
+        transform(buffer_.data());
+        bit_length_ += 512;
+        buffer_length_ = 0;
+      }
+    }
+  }
+
+  std::string final()
+  {
+    const std::uint64_t total_bits = bit_length_ + buffer_length_ * 8;
+    buffer_[buffer_length_++] = 0x80;
+    while (buffer_length_ != 56) {
+      if (buffer_length_ == 64) {
+        transform(buffer_.data());
+        buffer_length_ = 0;
+      }
+      buffer_[buffer_length_++] = 0;
+    }
+    for (int i = 7; i >= 0; --i) {
+      buffer_[buffer_length_++] = static_cast<unsigned char>((total_bits >> (i * 8)) & 0xffu);
+    }
+    transform(buffer_.data());
+
+    std::ostringstream out;
+    out << std::hex << std::setfill('0');
+    for (const std::uint32_t word : state_) {
+      out << std::setw(8) << word;
+    }
+    return out.str();
+  }
+
+private:
+  static constexpr std::array<std::uint32_t, 64> k = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+
+  static std::uint32_t rotr(std::uint32_t x, std::uint32_t n) { return (x >> n) | (x << (32 - n)); }
+
+  void transform(const unsigned char *chunk)
+  {
+    std::array<std::uint32_t, 64> words{};
+    for (int i = 0; i < 16; ++i) {
+      words[i] = (static_cast<std::uint32_t>(chunk[i * 4]) << 24) |
+                 (static_cast<std::uint32_t>(chunk[i * 4 + 1]) << 16) |
+                 (static_cast<std::uint32_t>(chunk[i * 4 + 2]) << 8) |
+                 static_cast<std::uint32_t>(chunk[i * 4 + 3]);
+    }
+    for (int i = 16; i < 64; ++i) {
+      const std::uint32_t s0 = rotr(words[i - 15], 7) ^ rotr(words[i - 15], 18) ^ (words[i - 15] >> 3);
+      const std::uint32_t s1 = rotr(words[i - 2], 17) ^ rotr(words[i - 2], 19) ^ (words[i - 2] >> 10);
+      words[i] = words[i - 16] + s0 + words[i - 7] + s1;
+    }
+    std::uint32_t a=state_[0],b=state_[1],c=state_[2],d=state_[3],e=state_[4],f=state_[5],g=state_[6],h=state_[7];
+    for (int i = 0; i < 64; ++i) {
+      const std::uint32_t S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+      const std::uint32_t ch = (e & f) ^ ((~e) & g);
+      const std::uint32_t temp1 = h + S1 + ch + k[i] + words[i];
+      const std::uint32_t S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+      const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+      const std::uint32_t temp2 = S0 + maj;
+      h=g; g=f; f=e; e=d+temp1; d=c; c=b; b=a; a=temp1+temp2;
+    }
+    state_[0]+=a; state_[1]+=b; state_[2]+=c; state_[3]+=d;
+    state_[4]+=e; state_[5]+=f; state_[6]+=g; state_[7]+=h;
+  }
+
+  std::array<std::uint32_t, 8> state_;
+  std::array<unsigned char, 64> buffer_{};
+  std::size_t buffer_length_{0};
+  std::uint64_t bit_length_{0};
+};
+
+}  // namespace
+
+const char *source_name(SourceKind source)
+{
+  switch (source) {
+    case SourceKind::imu: return "imu";
+    case SourceKind::wheel: return "wheel";
+    case SourceKind::visual: return "visual";
+    case SourceKind::lidar: return "lidar";
+  }
+  return "unknown";
+}
+
+const char *decision_name(UpdateDecision decision)
+{
+  switch (decision) {
+    case UpdateDecision::initialized: return "initialized";
+    case UpdateDecision::processed: return "processed";
+    case UpdateDecision::robust: return "robust";
+    case UpdateDecision::source_anchored: return "source_anchored";
+    case UpdateDecision::recovered: return "recovered";
+    case UpdateDecision::prediction_only: return "prediction_only";
+    case UpdateDecision::rejected: return "rejected";
+    case UpdateDecision::invalid: return "invalid";
+    case UpdateDecision::failed: return "failed";
+  }
+  return "failed";
+}
+
+const char *lifecycle_name(LifecycleState lifecycle)
+{
+  switch (lifecycle) {
+    case LifecycleState::uninitialized: return "uninitialized";
+    case LifecycleState::initialized: return "initialized";
+    case LifecycleState::running: return "running";
+    case LifecycleState::finished: return "finished";
+    case LifecycleState::failed: return "failed";
+  }
+  return "failed";
+}
+
+const char *execution_name(ExecutionState execution)
+{
+  switch (execution) {
+    case ExecutionState::constructed: return "constructed";
+    case ExecutionState::accepting: return "accepting";
+    case ExecutionState::finishing: return "finishing";
+    case ExecutionState::finished: return "finished";
+    case ExecutionState::failed: return "failed";
+  }
+  return "failed";
+}
+
+std::string sha256_hex(std::string_view bytes)
+{
+  Sha256 digest;
+  digest.update(bytes);
+  return digest.final();
+}
+
 
 namespace {
 
-const char* diagnostic_source(adaptive_odom_filter::MeasurementKind kind) {
-    switch (kind) {
-        case adaptive_odom_filter::MeasurementKind::imu: return "imu";
-        case adaptive_odom_filter::MeasurementKind::wheel: return "wheel";
-        case adaptive_odom_filter::MeasurementKind::visual: return "visual";
-        case adaptive_odom_filter::MeasurementKind::lidar: return "lidar";
-    }
-    return "unknown";
+std::string hex_encode(std::string_view value)
+{
+  std::ostringstream out;
+  out << std::hex << std::setfill('0');
+  for (const unsigned char byte : value) out << std::setw(2) << static_cast<unsigned int>(byte);
+  return out.str();
 }
 
-void json_string(std::ostream& out, const std::string& value) {
-    out << "\"";
-    for (const char c : value) {
-        if (c == '\\') out << "\\\\";
-        else if (c == '\"') out << "\\\"";
-        else if (c == '\n') out << "\\n";
-        else if (c == '\r') out << "\\r";
-        else if (c == '\t') out << "\\t";
-        else out << c;
-    }
-    out << "\"";
+std::string hex_decode(std::string_view value)
+{
+  if (value.size() % 2 != 0) return {};
+  std::string result;
+  result.reserve(value.size() / 2);
+  for (std::size_t i = 0; i < value.size(); i += 2) {
+    unsigned int byte = 0;
+    std::istringstream in(std::string(value.substr(i, 2)));
+    in >> std::hex >> byte;
+    if (in.fail()) return {};
+    result.push_back(static_cast<char>(byte));
+  }
+  return result;
 }
 
-void json_number(std::ostream& out, double value) {
-    if (std::isfinite(value)) out << std::setprecision(17) << value;
-    else out << "null";
+std::string encode_matrix(const Eigen::MatrixXd &matrix)
+{
+  std::ostringstream out;
+  out << matrix.rows() << ',' << matrix.cols() << ':' << std::setprecision(17);
+  for (Eigen::Index row = 0; row < matrix.rows(); ++row) {
+    for (Eigen::Index column = 0; column < matrix.cols(); ++column) {
+      if (row || column) out << ',';
+      if (std::isfinite(matrix(row, column))) out << matrix(row, column);
+      else if (std::isnan(matrix(row, column))) out << "nan";
+      else out << (matrix(row, column) > 0.0 ? "inf" : "-inf");
+    }
+  }
+  return out.str();
 }
 
-void json_vector(std::ostream& out, const Eigen::VectorXd& value) {
-    out << "[";
-    for (Eigen::Index i = 0; i < value.size(); ++i) {
-        if (i) out << ",";
-        json_number(out, value(i));
-    }
-    out << "]";
+bool decode_matrix(std::string_view encoded, Eigen::MatrixXd &matrix)
+{
+  const std::size_t colon = encoded.find(':');
+  const std::size_t comma = encoded.find(',');
+  if (colon == std::string_view::npos || comma == std::string_view::npos || comma > colon) return false;
+  const int rows = std::stoi(std::string(encoded.substr(0, comma)));
+  const int columns = std::stoi(std::string(encoded.substr(comma + 1, colon - comma - 1)));
+  if (rows < 0 || columns < 0) return false;
+  matrix = Eigen::MatrixXd::Zero(rows, columns);
+  std::string values(encoded.substr(colon + 1));
+  std::stringstream input(values);
+  std::string token;
+  std::size_t index = 0;
+  while (std::getline(input, token, ',')) {
+    if (token.empty() && rows * columns == 0) continue;
+    if (index >= static_cast<std::size_t>(rows * columns)) return false;
+    if (columns == 0) return false;
+    matrix(static_cast<Eigen::Index>(index / static_cast<std::size_t>(columns)),
+           static_cast<Eigen::Index>(index % static_cast<std::size_t>(columns))) = std::stod(token);
+    ++index;
+  }
+  return index == static_cast<std::size_t>(rows * columns);
 }
 
-void json_matrix(std::ostream& out, const Eigen::MatrixXd& value) {
-    out << "[";
-    for (Eigen::Index i = 0; i < value.rows(); ++i) {
-        if (i) out << ",";
-        out << "[";
-        for (Eigen::Index j = 0; j < value.cols(); ++j) {
-            if (j) out << ",";
-            json_number(out, value(i, j));
-        }
-        out << "]";
-    }
-    out << "]";
-}
-
-void json_string_array(std::ostream& out, const std::vector<std::string>& values) {
-    out << "[";
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (i) out << ",";
-        json_string(out, values[i]);
-    }
-    out << "]";
-}
-
-void json_int_array(std::ostream& out, const std::vector<int>& values) {
-    out << "[";
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (i) out << ",";
-        out << values[i];
-    }
-    out << "]";
-}
-
-void json_covariance_checks(std::ostream& out, const Eigen::MatrixXd& matrix) {
-    const double symmetry = (matrix - matrix.transpose()).norm();
-    Eigen::VectorXd eigenvalues;
-    if (matrix.rows() > 0 && matrix.rows() == matrix.cols() && matrix.allFinite()) {
-        const Eigen::MatrixXd symmetric = 0.5 * (matrix + matrix.transpose());
-        eigenvalues = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(symmetric).eigenvalues();
-    }
-    out << "{\"symmetry_error\":";
-    json_number(out, symmetry);
-    out << ",\"min_eigenvalue\":";
-    json_number(out, eigenvalues.size() ? eigenvalues.minCoeff() : std::numeric_limits<double>::quiet_NaN());
-    out << ",\"max_eigenvalue\":";
-    json_number(out, eigenvalues.size() ? eigenvalues.maxCoeff() : std::numeric_limits<double>::quiet_NaN());
-    out << "}";
+std::vector<std::string> split_pipe(std::string_view encoded)
+{
+  std::vector<std::string> fields;
+  std::stringstream input{std::string(encoded)};
+  std::string field;
+  while (std::getline(input, field, '|')) fields.push_back(field);
+  return fields;
 }
 
 }  // namespace
 
-//------------------
-// Constructor - Destructor
-//------------------   
-AdaptiveOdomFilter::AdaptiveOdomFilter(){
-    // alocate memory
-    allocateMemory();
-
-    // initialization
-    initialization();
-    covariance_initialization();
+std::string serialize_canonical_event(const CanonicalEvent &event)
+{
+  std::ostringstream out;
+  out << "v2event|" << static_cast<int>(event.source) << '|' << event.timestamp_ns << '|';
+  if (event.source_sequence) out << *event.source_sequence; else out << '-';
+  out << '|';
+  if (event.event_sequence) out << *event.event_sequence; else out << '-';
+  out << '|' << event.adapter_sequence << '|' << hex_encode(event.producer_id)
+      << '|' << std::setprecision(17) << event.source_dt << '|' << event.corner
+      << '|' << event.surf << '|' << event.average_intensity << '|';
+  if (std::isfinite(event.omegaz_imu)) out << event.omegaz_imu; else out << "nan";
+  out << '|' << (event.covariance_is_twist ? 1 : 0) << '|'
+      << static_cast<int>(event.covariance_status) << '|'
+      << hex_encode(event.covariance_reason) << '|' << encode_matrix(event.measurement)
+      << '|' << encode_matrix(event.covariance) << '|';
+  if (event.original_stamp) out << event.original_stamp->sec << ',' << event.original_stamp->nanosec;
+  else out << '-';
+  return out.str();
 }
 
-AdaptiveOdomFilter::~AdaptiveOdomFilter() {
-    stop();  
-}
-
-//**************************
-// PRIVATE FUNCTIONS
-//**************************
-//------------------
-// Auxliar functions
-//------------------
-void AdaptiveOdomFilter::allocateMemory(){
-    _imuMeasure.resize(_N_IMU);
-    _wheelMeasure.resize(_N_WHEEL);
-    _lidarMeasure.resize(_N_LIDAR);
-    _lidarMeasureL.resize(_N_LIDAR);
-    _visualMeasure.resize(_N_VISUAL);
-    _visualMeasureL.resize(_N_VISUAL);
-
-    _E_imu.resize(_N_IMU,_N_IMU);
-    _E_wheel.resize(_N_WHEEL,_N_WHEEL);
-    _E_lidar.resize(_N_LIDAR,_N_LIDAR);
-    _E_lidarL.resize(_N_LIDAR,_N_LIDAR);
-    _E_visual.resize(_N_VISUAL,_N_VISUAL);
-    _E_visualL.resize(_N_VISUAL,_N_VISUAL);
-    _E_pred.resize(_N_STATES,_N_STATES);
-
-    _X.resize(_N_STATES);
-    _P.resize(_N_STATES,_N_STATES);
-
-    _V.resize(_N_STATES);
-    _PV.resize(_N_STATES,_N_STATES);
-}
-
-void AdaptiveOdomFilter::initialization(){
-    // times and frequencies
-    _imu_dt = 0.0005;
-    _wheel_dt = 0.05;
-    _lidar_dt = 0.1;
-    _visual_dt = 0.005;
-
-    _eps = 1e-9;
-    _epsR = 1e-4;
-
-    freq = 200;
-    processAccelNoiseDensity = 0.01;
-    processAngularAccelNoiseDensity = 0.01;
-
-    // boolean
-    _imuActivated = false;
-    _lidarActivated = false;
-    _wheelActivated = false;
-    _visualActivated = false;
-    _imuNew = false;
-    _wheelNew = false;
-    _lidarNew = false;
-    _visualNew = false;    
-    _firstVisual =  true;
-    _firstLidar = true;  
-    _lidarCovarianceIsTwist = false;
-    _lidarCovarianceIsTwistL = false;
-    _stateSequence = 0;
-    _lastUpdateStamp = 0.0;
-    _lastUpdateModel = '\0';
-
-    enableImu = false;
-    enableWheel = false;
-    enableLidar = false;
-    enableVisual = false;
-    wheelUseVx = true;
-    wheelUseWz = true;
-    outputModelFilter = '\0';
-    measurementReorderWindowSec = 0.05;
-
-    _computing = false;
-
-    // matrices and vectors
-    _imuMeasure = Eigen::VectorXd::Zero(_N_IMU);
-    _wheelMeasure = Eigen::VectorXd::Zero(_N_WHEEL);
-    _lidarMeasure = Eigen::VectorXd::Zero(_N_LIDAR);
-    _lidarMeasureL = Eigen::VectorXd::Zero(_N_LIDAR);
-    _visualMeasure = Eigen::VectorXd::Zero(_N_VISUAL);
-    _visualMeasureL = Eigen::VectorXd::Zero(_N_VISUAL);
-    
-    _E_imu = Eigen::MatrixXd::Zero(_N_IMU,_N_IMU);
-    _E_lidar = Eigen::MatrixXd::Zero(_N_LIDAR,_N_LIDAR);
-    _E_lidarL = Eigen::MatrixXd::Zero(_N_LIDAR,_N_LIDAR);
-    _E_visual = Eigen::MatrixXd::Zero(_N_VISUAL,_N_VISUAL);
-    _E_visualL = Eigen::MatrixXd::Zero(_N_VISUAL,_N_VISUAL);
-    _E_wheel = Eigen::MatrixXd::Zero(_N_WHEEL,_N_WHEEL);
-    _E_pred = Eigen::MatrixXd::Zero(_N_STATES,_N_STATES);
-
-    // indirect measurement
-    alpha_lidar = 1.0;
-    alpha_visual = 0.999;
-
-    // state initial
-    _X = Eigen::VectorXd::Zero(_N_STATES);
-    _P = Eigen::MatrixXd::Zero(_N_STATES,_N_STATES);
-    _V = Eigen::VectorXd::Zero(_N_STATES);
-
-    // covariance initial
-    _P(0,0) = 0.1;   // x
-    _P(1,1) = 0.1;   // y
-    _P(2,2) = 0.1;   // z
-    _P(3,3) = 0.1;   // roll
-    _P(4,4) = 0.1;   // pitch
-    _P(5,5) = 0.1;   // yaw
-    _P(6,6) = 0.1;   // vx
-    _P(7,7) = 0.1;   // vy
-    _P(8,8) = 0.1;   // vz
-    _P(9,9) = 0.1;   // wx
-    _P(10,10) = 0.1;   // wy
-    _P(11,11) = 0.1;   // wz
-
-    // out data
-    _V = _X;
-    _PV = _P;
-
-    minIntensity = 0.0;
-    maxIntensity = 1.0;
-
-    _velocityLiDARFilter.init(_N_LIDAR, 0.8, 0.2);
-    _velocityVisualFilter.init(_N_VISUAL, 0.8, 0.2);
-}
-
-void AdaptiveOdomFilter::covariance_initialization(){
-    // parameters
-    lidar_type_func = 0;
-    visual_type_func = 0;
-    wheel_type_func = 0;
-
-    lidarG = 1.0;
-    visualG = 1.0;
-    wheelGVx = 1.0;
-    wheelGVy = 1.0;
-    wheelGWz = 1.0;
-    wheelOffset = 0.0;
-    imuG = 1.0;
-    experiment = 0;
-
-    // adptive covariance constants - lidar odometry
-    nCorner = 500.0; // 7000
-    nSurf = 5000;    // 5400
-    
-    Gz = 0.0048;    // x [m]
-    Gx = 0.0022;    // y [m]
-    Gy = 0.0016;    // z [m]
-    Gpsi = 0.0044;  // phi [rad]
-    Gphi = 0.0052;  // theta [rad]
-    Gtheta = 0.005; // psi [rad]
-
-    Gvz = 0.001;    // x [m]
-    Gvx = 0.001;    // y [m]
-    Gvy = 0.001;    // z [m]
-    Gvpsi = 0.001;  // phi [rad]
-    Gvphi = 0.001;  // theta [rad]
-    Gvtheta = 0.001; // psi [rad]
-
-    l_min = 0.01;
-}
-
-//-----------------
-// predict function
-//-----------------
-void AdaptiveOdomFilter::prediction_stage(double dt){
-    Eigen::MatrixXd F(_N_STATES,_N_STATES);
-
-    // jacobian's computation
-    F = jacobian_state(_X, dt);
-
-    // Priori state and covariance estimated
-    _X = f_prediction_model(_X, dt);
-
-    // Priori covariance
-    _P = F*_P*F.transpose() + process_noise_covariance(dt);
-    _P = 0.5 * (_P + _P.transpose());
-}
-
-Eigen::MatrixXd AdaptiveOdomFilter::process_noise_covariance(double dt) const {
-    // White body-frame linear/angular acceleration spectral densities use
-    // q*T^3/3, q*T^2/2, q*T for the constant-twist double integrators.
-    Eigen::MatrixXd Q = Eigen::MatrixXd::Zero(_N_STATES, _N_STATES);
-    if (!(dt > 0.0) || !std::isfinite(dt)) return Q;
-    const double qa = std::max(processAccelNoiseDensity, 0.0);
-    const double qw = std::max(processAngularAccelNoiseDensity, 0.0);
-    const double t2 = dt * dt / 2.0;
-    const double t3 = dt * dt * dt / 3.0;
-    Eigen::Matrix3d Rx, Ry, Rz, R, J;
-    Rx = Eigen::AngleAxisd(_X(3), Eigen::Vector3d::UnitX());
-    Ry = Eigen::AngleAxisd(_X(4), Eigen::Vector3d::UnitY());
-    Rz = Eigen::AngleAxisd(_X(5), Eigen::Vector3d::UnitZ());
-    R = Rz * Ry * Rx;
-    J << 1.0, std::sin(_X(3)) * std::tan(_X(4)), std::cos(_X(3)) * std::tan(_X(4)),
-         0.0, std::cos(_X(3)), -std::sin(_X(3)),
-         0.0, std::sin(_X(3)) / std::cos(_X(4)), std::cos(_X(3)) / std::cos(_X(4));
-    Q.block<3,3>(0,0) = qa * t3 * (R * R.transpose());
-    Q.block<3,3>(0,6) = qa * t2 * R;
-    Q.block<3,3>(6,0) = Q.block<3,3>(0,6).transpose();
-    Q.block<3,3>(6,6) = qa * dt * Eigen::Matrix3d::Identity();
-    Q.block<3,3>(3,3) = qw * t3 * (J * J.transpose());
-    Q.block<3,3>(3,9) = qw * t2 * J;
-    Q.block<3,3>(9,3) = Q.block<3,3>(3,9).transpose();
-    Q.block<3,3>(9,9) = qw * dt * Eigen::Matrix3d::Identity();
-    return 0.5 * (Q + Q.transpose());
-}
-
-//-----------------
-// correction stage
-//-----------------
-void AdaptiveOdomFilter::correction_wheel_stage(double dt){
-    const Eigen::VectorXd prior_state = _X;
-    const Eigen::MatrixXd prior_covariance = _P;
-    (void)dt;
-    // A disabled component is omitted from H, R, and K, rather than
-    // down-weighted. The ablation flags select vx-only, wz-only, or the
-    // production full-wheel [vx, vy, wz] update. The vy=0 row is retained
-    // only for the full-wheel configuration.
-    std::vector<int> rows;
-    if (wheelUseVx) rows.push_back(0);
-    if (wheelUseVx && wheelUseWz) rows.push_back(1);
-    if (wheelUseWz) rows.push_back(2);
-    if (rows.empty()) return;
-    const int m = static_cast<int>(rows.size());
-    Eigen::VectorXd Y(m), hx(m), KY(_N_STATES);
-    Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m, _N_STATES);
-    Eigen::MatrixXd K(_N_STATES,m), E = Eigen::MatrixXd::Zero(m,m), S(m,m);
-    Eigen::MatrixXd I = Eigen::MatrixXd::Identity(_N_STATES,_N_STATES);
-    const int state_indices[] = {6, 7, 11};
-    for (int r = 0; r < m; ++r) {
-        const int source = rows[r];
-        hx(r) = _X(state_indices[source]);
-        Y(r) = _wheelMeasure(source);
-        H(r, state_indices[source]) = 1.0;
-        for (int c = 0; c < m; ++c) E(r,c) = _E_wheel(source, rows[c]);
+bool deserialize_canonical_event(std::string_view encoded, CanonicalEvent &event)
+{
+  try {
+    const auto fields = split_pipe(encoded);
+    if (fields.size() != 18 || fields[0] != "v2event") return false;
+    event = CanonicalEvent{};
+    event.source = static_cast<SourceKind>(std::stoi(fields[1]));
+    event.timestamp_ns = static_cast<StampNs>(std::stoll(fields[2]));
+    if (fields[3] != "-") event.source_sequence = std::stoull(fields[3]);
+    if (fields[4] != "-") event.event_sequence = std::stoull(fields[4]);
+    event.adapter_sequence = std::stoull(fields[5]);
+    event.producer_id = hex_decode(fields[6]);
+    event.source_dt = std::stod(fields[7]);
+    event.corner = std::stod(fields[8]);
+    event.surf = std::stod(fields[9]);
+    event.average_intensity = std::stod(fields[10]);
+    event.omegaz_imu = std::stod(fields[11]);
+    event.covariance_is_twist = std::stoi(fields[12]) != 0;
+    event.covariance_status = static_cast<CovarianceStatus>(std::stoi(fields[13]));
+    event.covariance_reason = hex_decode(fields[14]);
+    Eigen::MatrixXd measurement_matrix;
+    if (!decode_matrix(fields[15], measurement_matrix) || !decode_matrix(fields[16], event.covariance) ||
+        measurement_matrix.cols() != 1) return false;
+    event.measurement = measurement_matrix.col(0);
+    if (fields[17] != "-") {
+      const std::size_t comma = fields[17].find(',');
+      if (comma == std::string::npos) return false;
+      event.original_stamp = RawStampFields{
+        static_cast<std::int32_t>(std::stol(fields[17].substr(0, comma))),
+        static_cast<std::uint32_t>(std::stoul(fields[17].substr(comma + 1)))};
     }
-
-    // Kalman's gain
-    S = H*_P*H.transpose() + E;
-    // K = _P*H.transpose()*S.inverse();
-    Eigen::MatrixXd S_reg = S + _eps * Eigen::MatrixXd::Identity(S.rows(), S.cols());
-    K = _P * H.transpose() * S_reg.completeOrthogonalDecomposition().pseudoInverse();
-
-    // correction
-    KY = K*(Y - hx);
-    _X.block(0,0,3,1) = _X.block(0,0,3,1) + KY.block(0,0,3,1);
-    _X(3) = atan2(sin(_X(3) + KY(3)), cos(_X(3) + KY(3)));
-    _X(4) = atan2(sin(_X(4) + KY(4)), cos(_X(4) + KY(4)));
-    _X(5) = atan2(sin(_X(5) + KY(5)), cos(_X(5) + KY(5)));
-    _X.block(6,0,6,1) = _X.block(6,0,6,1) + KY.block(6,0,6,1);
-
-    // _P = _P - K*H*_P;
-    _P = (I - K*H)*_P*(I - K*H).transpose() + K*E*K.transpose();
-    _P = 0.5 * (_P + _P.transpose());
-    if (_activeDiagnosticMeasurement) {
-        std::vector<std::string> row_names;
-        std::vector<int> state_indices;
-        const char* names[] = {"vx", "vy", "wz"};
-        const int indices[] = {6, 7, 11};
-        for (const int row : rows) { row_names.emplace_back(names[row]); state_indices.push_back(indices[row]); }
-        write_diagnostic_update(*_activeDiagnosticMeasurement, "wheel", prior_state, prior_covariance, Y, hx, Y - hx, E, S, K, KY, H, row_names, state_indices, _activeDiagnosticEventDt, _activeDiagnosticSourceDt);
-    }
+    return true;
+  } catch (...) {
+    return false;
+  }
 }
 
-void AdaptiveOdomFilter::correction_imu_stage(double dt){
-    const Eigen::VectorXd prior_state = _X;
-    const Eigen::MatrixXd prior_covariance = _P;
-    (void)dt;
-    Eigen::Matrix3d S, E;
-    Eigen::Vector3d Y, hx;
-    Eigen::MatrixXd H(3,_N_STATES), K(_N_STATES,3);
-    Eigen::MatrixXd I = Eigen::MatrixXd::Identity(_N_STATES,_N_STATES);
-
-    // measure model
-    hx = _X.block(3,0,3,1);
-
-    // IMU measurement
-    Y = _imuMeasure.block(6,0,3,1); // roll pitch yaw
-
-    // Jacobian of hx with respect to the states
-    H = Eigen::MatrixXd::Zero(3,_N_STATES);
-    H.block(0,3,3,3) = Eigen::MatrixXd::Identity(3,3);
-
-    // covariance matrices
-    E = _E_imu.block(6,6,3,3);
-
-    // Kalman's gain
-    S = H*_P*H.transpose() + E;
-    // K = _P*H.transpose()*S.inverse();
-    Eigen::MatrixXd S_reg = S + _eps * Eigen::MatrixXd::Identity(S.rows(), S.cols());
-    K = _P * H.transpose() * S_reg.completeOrthogonalDecomposition().pseudoInverse();
-
-    // The raw Livox path has no valid attitude estimate. When an attitude
-    // source is enabled later, position rows remain suppressed consistently
-    // in both the state and covariance updates.
-    K.block(0, 0, 3, 3).setZero();
-
-    // correction - state
-    Eigen::VectorXd residues(3), KR(_N_STATES);
-    residues(0) = atan2(sin(Y(0) - hx(0)), cos(Y(0) - hx(0)));
-    residues(1) = atan2(sin(Y(1) - hx(1)), cos(Y(1) - hx(1)));
-    residues(2) = atan2(sin(Y(2) - hx(2)), cos(Y(2) - hx(2)));
-    KR = K*residues;
-
-    // Position correction is intentionally suppressed here to match master logic.
-    _X(3) = atan2(sin(_X(3) + KR(3)), cos(_X(3) + KR(3)));
-    _X(4) = atan2(sin(_X(4) + KR(4)), cos(_X(4) + KR(4)));
-    _X(5) = atan2(sin(_X(5) + KR(5)), cos(_X(5) + KR(5)));
-    _X.block(6,0,6,1) = _X.block(6,0,6,1) + KR.block(6,0,6,1);
-
-    // X = X + K*(Y - hx); 
-    // correction - covariance
-    // _P = _P - K*H*_P;
-    _P = (I - K*H)*_P*(I - K*H).transpose() + K*E*K.transpose();
-    _P = 0.5 * (_P + _P.transpose());
-    if (_activeDiagnosticMeasurement) {
-        write_diagnostic_update(*_activeDiagnosticMeasurement, "imu", prior_state, prior_covariance, Eigen::VectorXd(Y), Eigen::VectorXd(hx), residues, Eigen::MatrixXd(E), Eigen::MatrixXd(S), K, KR, H, {"roll", "pitch", "yaw"}, {3, 4, 5}, _activeDiagnosticEventDt, _activeDiagnosticSourceDt);
-    }
+void EventTimeMerger::configure(
+  const std::vector<SourceKind> &required_channels, StampNs bounded_lateness_ns, std::size_t max_queue_size)
+{
+  required_channels_ = required_channels;
+  bounded_lateness_ns_ = std::max<StampNs>(0, bounded_lateness_ns);
+  max_queue_size_ = std::max<std::size_t>(1, max_queue_size);
+  watermark_ns_.fill(0);
+  have_watermark_.fill(false);
+  finished_.fill(false);
+  pending_.clear();
+  stats_ = {};
+  have_released_stamp_ = false;
+  last_released_stamp_ns_ = 0;
 }
 
-void AdaptiveOdomFilter::correction_lidar_stage(double dt){
-    const Eigen::VectorXd prior_state = _X;
-    const Eigen::MatrixXd prior_covariance = _P;
-    Eigen::MatrixXd K(_N_STATES,_N_LIDAR), S(_N_LIDAR,_N_LIDAR), G(_N_LIDAR,_N_LIDAR), Gl(_N_LIDAR,_N_LIDAR), Q(_N_LIDAR,_N_LIDAR);
-    Eigen::VectorXd Y(_N_LIDAR), Y_raw(_N_LIDAR), hx(_N_LIDAR), KY(_N_STATES);
-    Eigen::MatrixXd H(_N_LIDAR,_N_STATES); 
-    Eigen::MatrixXd I = Eigen::MatrixXd::Identity(_N_STATES,_N_STATES);
+bool EventTimeMerger::required(SourceKind source) const
+{
+  return std::find(required_channels_.begin(), required_channels_.end(), source) != required_channels_.end();
+}
 
-    // measure model
-    hx = _X.block(6,0,6,1);
-    // lidar measurement
-    if (_firstLidar){
-        _lidarMeasureL = _lidarMeasure;
-        _E_lidarL =_E_lidar;
-        _lidarCovarianceIsTwistL = _lidarCovarianceIsTwist;
-        _firstLidar = false;
+bool EventTimeMerger::event_less(const CanonicalEvent &a, const CanonicalEvent &b)
+{
+  if (a.timestamp_ns != b.timestamp_ns) return a.timestamp_ns < b.timestamp_ns;
+  if (a.source != b.source) return static_cast<int>(a.source) < static_cast<int>(b.source);
+  return a.event_sequence.value_or(a.adapter_sequence) < b.event_sequence.value_or(b.adapter_sequence);
+}
+
+bool EventTimeMerger::submit(CanonicalEvent event, std::string &reason)
+{
+  ++stats_.submitted;
+  const int index = static_cast<int>(event.source);
+  if (index < 0 || index >= static_cast<int>(watermark_ns_.size())) {
+    reason = "unknown_event_channel";
+    return false;
+  }
+  if (finished_[index]) {
+    ++stats_.rejected_finished;
+    reason = "finished_channel";
+    return false;
+  }
+  if (have_released_stamp_ && event.timestamp_ns < last_released_stamp_ns_) {
+    ++stats_.rejected_late;
+    reason = "late_beyond_watermark";
+    return false;
+  }
+  if (pending_.size() >= max_queue_size_) {
+    ++stats_.rejected_pressure;
+    reason = "merger_queue_pressure";
+    return false;
+  }
+  if (!have_watermark_[index] || event.timestamp_ns > watermark_ns_[index]) {
+    watermark_ns_[index] = event.timestamp_ns;
+    have_watermark_[index] = true;
+  }
+  pending_.push_back(std::move(event));
+  reason = "accepted";
+  return true;
+}
+
+bool EventTimeMerger::ready_for(const CanonicalEvent &event) const
+{
+  StampNs minimum_watermark = std::numeric_limits<StampNs>::max();
+  bool have_active_channel = false;
+  for (const SourceKind source : required_channels_) {
+    const int index = static_cast<int>(source);
+    if (finished_[index]) continue;
+    have_active_channel = true;
+    if (!have_watermark_[index]) return false;
+    minimum_watermark = std::min(minimum_watermark, watermark_ns_[index]);
+  }
+  if (!have_active_channel) return true;
+  const long double safe_stamp = static_cast<long double>(minimum_watermark) -
+    static_cast<long double>(bounded_lateness_ns_);
+  return static_cast<long double>(event.timestamp_ns) <= safe_stamp;
+}
+
+std::vector<CanonicalEvent> EventTimeMerger::release_ready()
+{
+  std::vector<CanonicalEvent> released;
+  std::stable_sort(pending_.begin(), pending_.end(), event_less);
+  while (!pending_.empty() && ready_for(pending_.front())) {
+    CanonicalEvent event = std::move(pending_.front());
+    pending_.erase(pending_.begin());
+    if (!have_released_stamp_ || event.timestamp_ns >= last_released_stamp_ns_) {
+      last_released_stamp_ns_ = event.timestamp_ns;
+      have_released_stamp_ = true;
     }
-    Y_raw = indirect_odometry_measurement(_lidarMeasure, _lidarMeasureL, dt, 'l');
-    Y = Y_raw;
+    released.push_back(std::move(event));
+    ++stats_.released;
+  }
+  return released;
+}
 
-    // Jacobian of hx with respect to the states
-    H = Eigen::MatrixXd::Zero(_N_LIDAR,_N_STATES);
-    H.block(0,6,6,6) = Eigen::MatrixXd::Identity(_N_LIDAR,_N_LIDAR);
+void EventTimeMerger::finish_channel(SourceKind source)
+{
+  const int index = static_cast<int>(source);
+  if (index >= 0 && index < static_cast<int>(finished_.size())) finished_[index] = true;
+}
 
-    if (_lidarCovarianceIsTwist) {
-        Q = _E_lidar;
+std::vector<CanonicalEvent> EventTimeMerger::finish_all()
+{
+  finished_.fill(true);
+  return release_ready();
+}
+
+std::string EventTimeMerger::policy_description() const
+{
+  std::ostringstream out;
+  out << "required_channels=";
+  for (std::size_t i = 0; i < required_channels_.size(); ++i) {
+    if (i) out << ',';
+    out << source_name(required_channels_[i]);
+  }
+  out << ";bounded_lateness_ns=" << bounded_lateness_ns_
+      << ";equal_timestamp_order=source_enum_then_event_sequence"
+      << ";first_event=channel_watermark_required"
+      << ";inactive_or_finished=does_not_block"
+      << ";tail_flush=finish_all_then_timestamp_order";
+  return out.str();
+}
+
+
+NativeState AdaptiveOdomFilter::ctrv_transition(const NativeState &prior, double dt)
+{
+  NativeState next = prior;
+  if (!(dt > 0.0) || !std::isfinite(dt) || !prior.allFinite()) return next;
+  const double psi = prior(static_cast<int>(StateIndex::yaw));
+  const double v = prior(static_cast<int>(StateIndex::v));
+  const double wz = prior(static_cast<int>(StateIndex::wz));
+  const ArcTerms terms = arc_terms(wz * dt);
+  const double c = std::cos(psi), s = std::sin(psi);
+  const double dx = v * dt * (c * terms.sinc - s * terms.cosc);
+  const double dy = v * dt * (s * terms.sinc + c * terms.cosc);
+  next(static_cast<int>(StateIndex::px)) += dx;
+  next(static_cast<int>(StateIndex::py)) += dy;
+  next(static_cast<int>(StateIndex::yaw)) = wrap_angle(psi + wz * dt);
+  return next;
+}
+
+NativeCovariance AdaptiveOdomFilter::ctrv_jacobian(const NativeState &prior, double dt)
+{
+  NativeCovariance F = NativeCovariance::Identity();
+  if (!(dt > 0.0) || !std::isfinite(dt) || !prior.allFinite()) return F;
+  const double psi = prior(static_cast<int>(StateIndex::yaw));
+  const double v = prior(static_cast<int>(StateIndex::v));
+  const double wz = prior(static_cast<int>(StateIndex::wz));
+  const ArcTerms terms = arc_terms(wz * dt);
+  const double c = std::cos(psi), s = std::sin(psi);
+  const double dx = v * dt * (c * terms.sinc - s * terms.cosc);
+  const double dy = v * dt * (s * terms.sinc + c * terms.cosc);
+  const double dwx = v * dt * dt * (c * terms.dsinc - s * terms.dcosc);
+  const double dwy = v * dt * dt * (s * terms.dsinc + c * terms.dcosc);
+  F(static_cast<int>(StateIndex::px), static_cast<int>(StateIndex::yaw)) = -dy;
+  F(static_cast<int>(StateIndex::py), static_cast<int>(StateIndex::yaw)) = dx;
+  F(static_cast<int>(StateIndex::px), static_cast<int>(StateIndex::v)) = dt * (c * terms.sinc - s * terms.cosc);
+  F(static_cast<int>(StateIndex::py), static_cast<int>(StateIndex::v)) = dt * (s * terms.sinc + c * terms.cosc);
+  F(static_cast<int>(StateIndex::px), static_cast<int>(StateIndex::wz)) = dwx;
+  F(static_cast<int>(StateIndex::py), static_cast<int>(StateIndex::wz)) = dwy;
+  F(static_cast<int>(StateIndex::yaw), static_cast<int>(StateIndex::wz)) = dt;
+  return F;
+}
+
+NativeCovariance AdaptiveOdomFilter::process_noise_covariance(
+  const NativeState &prior, double dt, double qa, double qw)
+{
+  NativeCovariance zero = NativeCovariance::Zero();
+  if (!(dt > 0.0) || !std::isfinite(dt) || !prior.allFinite() ||
+      !std::isfinite(qa) || !std::isfinite(qw) || qa < 0.0 || qw < 0.0) return zero;
+
+  // Continuous model: p_dot=[v cos(psi),v sin(psi)], psi_dot=wz,
+  // v_dot=n_a, wz_dot=n_alpha. F and Q use the same prior linearization.
+  Eigen::Matrix<double, 5, 5> A = Eigen::Matrix<double, 5, 5>::Zero();
+  const double psi = prior(static_cast<int>(StateIndex::yaw));
+  const double v = prior(static_cast<int>(StateIndex::v));
+  A(0, 2) = -v * std::sin(psi); A(0, 3) = std::cos(psi);
+  A(1, 2) =  v * std::cos(psi); A(1, 3) = std::sin(psi);
+  A(2, 4) = 1.0;
+  Eigen::Matrix<double, 5, 5> L = Eigen::Matrix<double, 5, 5>::Zero();
+  L(3, 3) = qa;
+  L(4, 4) = qw;
+  Eigen::Matrix<double, 10, 10> van_loan = Eigen::Matrix<double, 10, 10>::Zero();
+  van_loan.topLeftCorner<5, 5>() = -A;
+  van_loan.topRightCorner<5, 5>() = L;
+  van_loan.bottomRightCorner<5, 5>() = A.transpose();
+  const auto exponential = (van_loan * dt).exp();
+  const NativeCovariance Phi = exponential.bottomRightCorner<5, 5>().transpose();
+  NativeCovariance Q = Phi * exponential.topRightCorner<5, 5>();
+  Q = 0.5 * (Q + Q.transpose());
+  Eigen::SelfAdjointEigenSolver<NativeCovariance> solver(Q);
+  if (solver.info() != Eigen::Success || !Q.allFinite() ||
+      solver.eigenvalues().minCoeff() < -kPsdTol * (1.0 + Q.norm())) return zero;
+  return Q;
+}
+
+FastLioCovarianceResult AdaptiveOdomFilter::convert_fastlio_covariance(
+  const Eigen::Matrix<double, 6, 6> &raw, const Eigen::Vector3d &rpy)
+{
+  FastLioCovarianceResult result;
+  if (!raw.allFinite() || !rpy.allFinite()) {
+    result.reason_code = "nonfinite";
+    result.reason = "nonfinite_covariance_or_rpy";
+    return result;
+  }
+  result.symmetry_error = (raw - raw.transpose()).norm();
+  if (raw.norm() <= 1.0e-15) {
+    result.reason_code = "zero";
+    result.reason = "zero_covariance";
+    return result;
+  }
+  if (result.symmetry_error > kSymTol * (1.0 + raw.norm())) {
+    result.reason_code = "asymmetric";
+    result.reason = "materially_asymmetric";
+    return result;
+  }
+  const Eigen::Matrix<double, 6, 6> input_symmetric = 0.5 * (raw + raw.transpose());
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> raw_solver(input_symmetric);
+  if (raw_solver.info() != Eigen::Success || !raw_solver.eigenvalues().allFinite()) {
+    result.reason_code = "eigendecomposition";
+    result.reason = "eigendecomposition_failed";
+    return result;
+  }
+  result.raw_minimum_eigenvalue = raw_solver.eigenvalues().minCoeff();
+  if (result.raw_minimum_eigenvalue < -kPsdTol * (1.0 + raw.norm())) {
+    result.reason_code = "indefinite";
+    result.reason = "indefinite_covariance";
+    return result;
+  }
+
+  result.conversion_jacobian.setZero();
+  result.conversion_jacobian(0, 0) = 1.0;
+  result.conversion_jacobian(1, 1) = 1.0;
+  const Eigen::Matrix3d rotation = rpy_rotation(rpy);
+  const double denominator = rotation(0, 0) * rotation(0, 0) + rotation(1, 0) * rotation(1, 0);
+  if (!(denominator > 1.0e-14)) {
+    result.reason_code = "yaw_singularity";
+    result.reason = "euler_yaw_singularity";
+    return result;
+  }
+  for (int axis = 0; axis < 3; ++axis) {
+    Eigen::Matrix3d generator = Eigen::Matrix3d::Zero();
+    if (axis == 0) { generator(1, 2) = -1.0; generator(2, 1) = 1.0; }
+    if (axis == 1) { generator(0, 2) = 1.0; generator(2, 0) = -1.0; }
+    if (axis == 2) { generator(0, 1) = -1.0; generator(1, 0) = 1.0; }
+    const Eigen::Matrix3d d_rotation = rotation * generator;
+    result.conversion_jacobian(2, 3 + axis) =
+      (rotation(0, 0) * d_rotation(1, 0) - rotation(1, 0) * d_rotation(0, 0)) / denominator;
+  }
+  result.planar_raw = result.conversion_jacobian * input_symmetric * result.conversion_jacobian.transpose();
+  result.planar = 0.5 * (result.planar_raw + result.planar_raw.transpose());
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> planar_solver(result.planar);
+  if (planar_solver.info() != Eigen::Success || !planar_solver.eigenvalues().allFinite()) {
+    result.reason_code = "converted_eigendecomposition";
+    result.reason = "converted_eigendecomposition_failed";
+    return result;
+  }
+  result.converted_minimum_eigenvalue = planar_solver.eigenvalues().minCoeff();
+  if (result.converted_minimum_eigenvalue < -kPsdTol * (1.0 + result.planar.norm())) {
+    result.reason_code = "converted_indefinite";
+    result.reason = "converted_indefinite_covariance";
+    return result;
+  }
+  result.status = CovarianceStatus::valid;
+  result.reason_code = "valid";
+  result.reason = "valid_right_tangent_to_planar_yaw";
+  return result;
+}
+
+UpdateResult AdaptiveOdomFilter::validated_linear_update(
+  const NativeState &prior, const NativeCovariance &prior_covariance,
+  const Eigen::VectorXd &z, const Eigen::VectorXd &h, const Eigen::MatrixXd &H,
+  const Eigen::MatrixXd &R_input, SourceKind source, double threshold, bool gate, double covariance_floor)
+{
+  UpdateResult result;
+  result.posterior = prior;
+  result.posterior_covariance = prior_covariance;
+  result.threshold = threshold;
+  if (prior_covariance.rows() != 5 || prior_covariance.cols() != 5 ||
+      H.cols() != 5 || H.rows() != z.size() || h.size() != z.size() ||
+      R_input.rows() != z.size() || R_input.cols() != z.size() ||
+      z.size() == 0 || !prior.allFinite() || !prior_covariance.allFinite() ||
+      !z.allFinite() || !h.allFinite() || !H.allFinite() || !R_input.allFinite()) {
+    result.decision = UpdateDecision::invalid;
+    result.reason = "dimension_or_nonfinite_input";
+    return result;
+  }
+
+  Eigen::MatrixXd P, R;
+  if (!validate_psd(prior_covariance, P, 0.0)) {
+    result.decision = UpdateDecision::invalid;
+    result.reason = "invalid_prior_covariance";
+    return result;
+  }
+  if (!validate_psd(R_input, R, covariance_floor)) {
+    result.decision = UpdateDecision::invalid;
+    result.reason = "invalid_measurement_covariance";
+    return result;
+  }
+  result.R = R;
+  result.innovation = z - h;
+  if ((source == SourceKind::lidar || source == SourceKind::visual) && result.innovation.size() >= 3) {
+    result.innovation(2) = wrap_angle(result.innovation(2));
+  } else if (source == SourceKind::imu && result.innovation.size() == 1) {
+    result.innovation(0) = wrap_angle(result.innovation(0));
+  }
+
+  // Canonical innovation covariance: form first, symmetrize second.
+  result.S_raw = H * P * H.transpose() + R;
+  result.S = 0.5 * (result.S_raw + result.S_raw.transpose());
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> S_solver(result.S);
+  if (S_solver.info() != Eigen::Success || !result.S.allFinite() || !S_solver.eigenvalues().allFinite()) {
+    result.decision = UpdateDecision::failed;
+    result.reason = "innovation_eigendecomposition_failed";
+    return result;
+  }
+  const double minimum = S_solver.eigenvalues().minCoeff();
+  const double maximum = S_solver.eigenvalues().maxCoeff();
+  result.minimum_eigenvalue = minimum;
+  result.condition_number = maximum / minimum;
+  if (!(minimum > kSMin) || !std::isfinite(result.condition_number) || result.condition_number > kConditionLimit) {
+    result.decision = UpdateDecision::failed;
+    result.reason = "innovation_not_spd_or_ill_conditioned";
+    return result;
+  }
+
+  Eigen::LDLT<Eigen::MatrixXd> decomposition(result.S);
+  if (decomposition.info() != Eigen::Success || !decomposition.isPositive()) {
+    result.decision = UpdateDecision::failed;
+    result.reason = "innovation_solve_failed";
+    return result;
+  }
+  result.K = decomposition.solve(H * P).transpose();
+  const Eigen::VectorXd solved_innovation = decomposition.solve(result.innovation);
+  result.nis = result.innovation.dot(solved_innovation);
+  if (!result.K.allFinite() || !std::isfinite(result.nis) || result.nis < 0.0) {
+    result.decision = UpdateDecision::failed;
+    result.reason = "nonfinite_solution";
+    return result;
+  }
+  if (gate && std::isfinite(threshold) && result.nis > threshold) {
+    result.decision = UpdateDecision::rejected;
+    result.reason = "innovation_gate";
+    result.correction = Eigen::VectorXd::Zero(5);
+    return result;
+  }
+
+  result.posterior = prior + result.K * result.innovation;
+  result.posterior(static_cast<int>(StateIndex::yaw)) = wrap_angle(result.posterior(static_cast<int>(StateIndex::yaw)));
+  const NativeCovariance identity = NativeCovariance::Identity();
+  const NativeCovariance A = identity - result.K * H;
+  result.posterior_covariance = A * P * A.transpose() + result.K * R * result.K.transpose();
+  result.posterior_covariance = 0.5 * (result.posterior_covariance + result.posterior_covariance.transpose());
+  Eigen::SelfAdjointEigenSolver<NativeCovariance> posterior_solver(result.posterior_covariance);
+  if (!result.posterior.allFinite() || posterior_solver.info() != Eigen::Success ||
+      !posterior_solver.eigenvalues().allFinite() ||
+      posterior_solver.eigenvalues().minCoeff() < -kPsdTol * (1.0 + result.posterior_covariance.norm())) {
+    result.posterior = prior;
+    result.posterior_covariance = prior_covariance;
+    result.decision = UpdateDecision::failed;
+    result.reason = "posterior_not_psd";
+    return result;
+  }
+  result.correction = result.posterior - prior;
+  result.success = true;
+  result.decision = UpdateDecision::processed;
+  result.reason = "accepted";
+  return result;
+}
+
+AdaptiveOdomFilter::AdaptiveOdomFilter()
+{
+  last_source_stamp_ns_.fill(0);
+  have_source_stamp_.fill(false);
+  imu_gyro_history_.configure(0.25, 4096);
+}
+
+AdaptiveOdomFilter::~AdaptiveOdomFilter()
+{
+  stop();
+}
+
+bool AdaptiveOdomFilter::pending_less(const PendingMeasurement &a, const PendingMeasurement &b)
+{
+  if (a.timestamp_ns != b.timestamp_ns) return a.timestamp_ns < b.timestamp_ns;
+  if (a.source != b.source) return static_cast<int>(a.source) < static_cast<int>(b.source);
+  return a.assigned_event_sequence < b.assigned_event_sequence;
+}
+
+NativeState AdaptiveOdomFilter::projected_to_native(const Eigen::VectorXd &state)
+{
+  NativeState native = NativeState::Zero();
+  if (state.size() >= 12) {
+    native << state(0), state(1), state(5), state(6), state(11);
+  } else if (state.size() == 5) {
+    native = state;
+  }
+  return native;
+}
+
+NativeCovariance AdaptiveOdomFilter::projected_covariance_to_native(const Eigen::MatrixXd &covariance)
+{
+  NativeCovariance native = NativeCovariance::Identity() * 0.1;
+  if (covariance.rows() >= 12 && covariance.cols() >= 12) {
+    const int indices[5] = {0, 1, 5, 6, 11};
+    for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) native(i, j) = covariance(indices[i], indices[j]);
+  } else if (covariance.rows() == 5 && covariance.cols() == 5) {
+    native = covariance;
+  }
+  return native;
+}
+
+Eigen::VectorXd AdaptiveOdomFilter::expand_state(const NativeState &state)
+{
+  Eigen::VectorXd projected = Eigen::VectorXd::Zero(12);
+  projected(0) = state(0); projected(1) = state(1); projected(5) = state(2);
+  projected(6) = state(3); projected(11) = state(4);
+  return projected;
+}
+
+Eigen::MatrixXd AdaptiveOdomFilter::expand_covariance(const NativeCovariance &covariance)
+{
+  Eigen::MatrixXd projected = Eigen::MatrixXd::Zero(12, 12);
+  const int indices[5] = {0, 1, 5, 6, 11};
+  for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) projected(indices[i], indices[j]) = covariance(i, j);
+  for (const int i : {2, 3, 4, 7, 8, 9, 10}) projected(i, i) = 1.0e6;
+  return projected;
+}
+
+std::string AdaptiveOdomFilter::source_classification(UpdateDecision decision)
+{
+  switch (decision) {
+    case UpdateDecision::initialized:
+    case UpdateDecision::processed: return "fused";
+    case UpdateDecision::robust: return "robust_primary";
+    case UpdateDecision::source_anchored:
+    case UpdateDecision::recovered: return "source_anchored";
+    case UpdateDecision::prediction_only:
+    case UpdateDecision::rejected: return "prediction_only";
+    default: return "invalid";
+  }
+}
+
+bool AdaptiveOdomFilter::valid_native_covariance(const NativeCovariance &covariance, double floor)
+{
+  Eigen::MatrixXd output;
+  return validate_psd(covariance, output, floor);
+}
+
+void AdaptiveOdomFilter::increment_counter(std::uint64_t FilterCounters::*member, std::uint64_t amount)
+{
+  std::lock_guard<std::mutex> lock(counter_mutex_);
+  counters_.*member += amount;
+}
+
+FilterCounters AdaptiveOdomFilter::counters() const
+{
+  std::lock_guard<std::mutex> lock(counter_mutex_);
+  return counters_;
+}
+
+bool AdaptiveOdomFilter::prediction_stage(double dt, std::string &reason)
+{
+  if (!(dt > 0.0) || !std::isfinite(dt)) {
+    reason = "nonpositive_or_nonfinite_event_dt";
+    return true;
+  }
+  const NativeState prior = x_;
+  const NativeCovariance F = ctrv_jacobian(prior, dt);
+  const NativeCovariance Q = process_noise_covariance(prior, dt, processAccelNoiseDensity, processAngularAccelNoiseDensity);
+  NativeCovariance predicted_P = F * P_ * F.transpose() + Q;
+  predicted_P = 0.5 * (predicted_P + predicted_P.transpose());
+  Eigen::SelfAdjointEigenSolver<NativeCovariance> solver(predicted_P);
+  const NativeState predicted_x = ctrv_transition(prior, dt);
+  if (!predicted_x.allFinite() || !predicted_P.allFinite() || solver.info() != Eigen::Success ||
+      !solver.eigenvalues().allFinite() || solver.eigenvalues().minCoeff() < -kPsdTol * (1.0 + predicted_P.norm())) {
+    reason = "prediction_state_or_covariance_invalid";
+    lifecycle_.store(LifecycleState::failed);
+    execution_.store(ExecutionState::failed);
+    return false;
+  }
+  x_ = predicted_x;
+  P_ = predicted_P;
+  reason = "prediction_applied";
+  return true;
+}
+
+void AdaptiveOdomFilter::initialize_from_lidar(
+  const PendingMeasurement &measurement, const Eigen::Vector3d &z, const Eigen::Matrix3d &R,
+  bool covariance_usable, double event_dt, double source_dt)
+{
+  const NativeState prior = x_;
+  const NativeCovariance prior_covariance = P_;
+  x_ = NativeState::Zero();
+  x_(0) = z(0); x_(1) = z(1); x_(2) = wrap_angle(z(2));
+  P_ = NativeCovariance::Zero();
+  P_.block<3, 3>(0, 0) = covariance_usable ? R : Eigen::Matrix3d::Identity() * sourceAnchorInvalidCovariance;
+  P_(3, 3) = initialVelocityVariance;
+  P_(4, 4) = initialYawRateVariance;
+  have_lidar_pose_ = true;
+  lifecycle_.store(LifecycleState::initialized);
+  primary_conflict_streak_ = 0;
+  wheel_quarantined_ = false;
+
+  UpdateResult result;
+  result.success = true;
+  result.state_valid = true;
+  result.decision = UpdateDecision::initialized;
+  result.reason = covariance_usable ? "first_valid_fastlio_pose" : "first_pose_source_anchor_invalid_covariance";
+  result.source_validity_reason = measurement.covariance_reason;
+  result.posterior = x_;
+  result.posterior_covariance = P_;
+  result.R = P_.block<3, 3>(0, 0);
+  result.S = result.R;
+  result.S_raw = result.R;
+  result.K = Eigen::MatrixXd::Zero(5, 3);
+  result.innovation = z - prior.head<3>();
+  result.correction = x_ - prior;
+  const Eigen::Matrix<double, 3, 5> H = (Eigen::Matrix<double, 3, 5>() <<
+    1.0,0.0,0.0,0.0,0.0,
+    0.0,1.0,0.0,0.0,0.0,
+    0.0,0.0,1.0,0.0,0.0).finished();
+  write_diagnostic_update(measurement, result, prior, prior_covariance, z, prior.head<3>(), H, event_dt, source_dt, "initialization");
+  last_decision_ = result.decision;
+  last_reason_ = result.reason;
+  last_classification_ = "source_anchored";
+}
+
+bool AdaptiveOdomFilter::direct_pose_update(const PendingMeasurement &measurement, double event_dt, double source_dt)
+{
+  const NativeState prior = x_;
+  const NativeCovariance prior_covariance = P_;
+  Eigen::Vector3d z = Eigen::Vector3d::Zero();
+  Eigen::Vector3d h{prior(0), prior(1), prior(2)};
+  const Eigen::Matrix<double, 3, 5> H = (Eigen::Matrix<double, 3, 5>() <<
+    1.0,0.0,0.0,0.0,0.0,
+    0.0,1.0,0.0,0.0,0.0,
+    0.0,0.0,1.0,0.0,0.0).finished();
+  UpdateResult invalid;
+  invalid.posterior = prior;
+  invalid.posterior_covariance = prior_covariance;
+  invalid.decision = UpdateDecision::invalid;
+  invalid.state_valid = state_valid();
+
+  if (measurement.measurement.size() < 6 || !measurement.measurement.head(6).allFinite()) {
+    invalid.reason = "nonfinite_lidar_pose";
+    write_diagnostic_update(measurement, invalid, prior, prior_covariance, z, h, H, event_dt, source_dt);
+    last_decision_ = invalid.decision; last_reason_ = invalid.reason; last_classification_ = "invalid";
+    return false;
+  }
+  z << measurement.measurement(0), measurement.measurement(1), measurement.measurement(5);
+
+  Eigen::Matrix3d R = Eigen::Matrix3d::Identity() * lidarMissingCovariance;
+  bool covariance_usable = false;
+  if (measurement.covariance_status == CovarianceStatus::valid) {
+    if (measurement.covariance.rows() != 6 || measurement.covariance.cols() != 6) {
+      invalid.reason = "covariance_dimension";
     } else {
-        // Propagate pose covariance through the pose-delta velocity model.
-        G = jacobian_odometry_measurement(_lidarMeasure, _lidarMeasureL, dt, 'l');
-        Gl = jacobian_odometry_measurementL(_lidarMeasure, _lidarMeasureL, dt, 'l');
-        Q = G*_E_lidar*G.transpose();
-        if (!_lidarCovarianceIsTwistL) {
-            Q += Gl*_E_lidarL*Gl.transpose();
-        }
+      const auto converted = convert_fastlio_covariance(measurement.covariance, measurement.measurement.segment<3>(3));
+      R = converted.planar * lidarPoseScale;
+      covariance_usable = converted.status == CovarianceStatus::valid && R.allFinite();
+      if (!covariance_usable) {
+        invalid.reason = converted.reason;
+        invalid.source_validity_reason = converted.reason;
+      }
     }
-    Q = 0.5 * (Q + Q.transpose());
+  } else if (measurement.covariance_status == CovarianceStatus::missing) {
+    R = Eigen::Matrix3d::Identity() * lidarMissingCovariance;
+    covariance_usable = true;
+  } else {
+    invalid.reason = measurement.covariance_reason.empty() ? "invalid_supplied_covariance" : measurement.covariance_reason;
+    invalid.source_validity_reason = invalid.reason;
+    covariance_usable = false;
+  }
+  if (!R.allFinite() || (covariance_usable && !valid_native_covariance((NativeCovariance() <<
+      R(0,0),R(0,1),R(0,2),0,0,
+      R(1,0),R(1,1),R(1,2),0,0,
+      R(2,0),R(2,1),R(2,2),0,0,
+      0,0,0,1,0,
+      0,0,0,0,1).finished(), 0.0))) {
+    covariance_usable = false;
+    invalid.reason = "nonfinite_or_invalid_converted_covariance";
+  }
 
-    // Kalman's gain
-    S = H*_P*H.transpose() + Q;
-    // K = _P*H.transpose()*S.inverse();
-    Eigen::MatrixXd S_reg = S + _eps * Eigen::MatrixXd::Identity(S.rows(), S.cols());
-    K = _P * H.transpose() * S_reg.completeOrthogonalDecomposition().pseudoInverse();
-
-    // correction
-    KY = K*(Y - hx);
-    _X.block(0,0,3,1) = _X.block(0,0,3,1) + KY.block(0,0,3,1);
-    _X(3) = atan2(sin(_X(3) + KY(3)), cos(_X(3) + KY(3)));
-    _X(4) = atan2(sin(_X(4) + KY(4)), cos(_X(4) + KY(4)));
-    _X(5) = atan2(sin(_X(5) + KY(5)), cos(_X(5) + KY(5)));
-    _X.block(6,0,6,1) = _X.block(6,0,6,1) + KY.block(6,0,6,1);
-
-    // _P = _P - K*H*_P;
-    _P = (I - K*H)*_P*(I - K*H).transpose() + K*Q*K.transpose();
-    _P = 0.5 * (_P + _P.transpose());
-
-    if (_activeDiagnosticMeasurement) {
-        write_diagnostic_update(*_activeDiagnosticMeasurement, "lidar", prior_state, prior_covariance, Y, hx, Y - hx, Q, S, K, KY, H, {"vx", "vy", "vz", "wx", "wy", "wz"}, {6, 7, 8, 9, 10, 11}, _activeDiagnosticEventDt, _activeDiagnosticSourceDt);
+  const bool source_anchor_allowed = sourceAnchoredMode;
+  if (!have_lidar_pose_) {
+    if (!covariance_usable && !source_anchor_allowed) {
+      invalid.innovation = z - h;
+      write_diagnostic_update(measurement, invalid, prior, prior_covariance, z, h, H, event_dt, source_dt);
+      last_decision_ = invalid.decision; last_reason_ = invalid.reason; last_classification_ = "invalid";
+      return false;
     }
+    initialize_from_lidar(measurement, z, R, covariance_usable, event_dt, source_dt);
+    return true;
+  }
 
-    // last measurement
-    _lidarMeasureL = _lidarMeasure;
-    _E_lidarL = _E_lidar;
-    _lidarCovarianceIsTwistL = _lidarCovarianceIsTwist;
+  if (source_anchor_allowed) {
+    x_ = prior;
+    x_(0) = z(0); x_(1) = z(1); x_(2) = wrap_angle(z(2));
+    if (covariance_usable) {
+      P_ = prior_covariance;
+      P_.block<3, 5>(0, 0).setZero();
+      P_.block<5, 3>(0, 0).setZero();
+      P_.block<3, 3>(0, 0) = R;
+    } else {
+      // Pose anchoring remains exact, but invalid supplied covariance never becomes
+      // a fabricated high-confidence statistical covariance.
+      P_ = prior_covariance;
+    }
+    UpdateResult result;
+    result.success = true; result.state_valid = true; result.decision = UpdateDecision::source_anchored;
+    result.reason = covariance_usable ? "explicit_source_anchor" : "explicit_source_anchor_invalid_covariance";
+    result.source_validity_reason = measurement.covariance_reason;
+    result.posterior = x_; result.posterior_covariance = P_; result.R = P_.block<3,3>(0,0);
+    result.S = result.R; result.S_raw = result.R; result.innovation = z - h;
+    result.K = Eigen::MatrixXd::Zero(5,3); result.correction = x_ - prior;
+    write_diagnostic_update(measurement, result, prior, prior_covariance, z, h, H, event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "source_anchored";
+    primary_conflict_streak_ = 0; wheel_quarantined_ = false;
+    return true;
+  }
+
+  if (!covariance_usable) {
+    invalid.innovation = z - h;
+    write_diagnostic_update(measurement, invalid, prior, prior_covariance, z, h, H, event_dt, source_dt);
+    last_decision_ = invalid.decision; last_reason_ = invalid.reason; last_classification_ = "invalid";
+    return false;
+  }
+
+  UpdateResult result = validated_linear_update(prior, prior_covariance, z, h, H, R,
+                                                 SourceKind::lidar, lidarInnovationGate, true,
+                                                 lidarCovarianceFloor);
+  if (result.success) {
+    x_ = result.posterior; P_ = result.posterior_covariance;
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "fused";
+    primary_conflict_streak_ = 0; wheel_quarantined_ = false;
+    write_diagnostic_update(measurement, result, prior, prior_covariance, z, h, H, event_dt, source_dt);
+    return true;
+  }
+
+  if (result.decision == UpdateDecision::rejected) {
+    ++primary_conflict_streak_;
+    const double inflation = std::min(primaryRobustMaxInflation,
+      std::max(1.0, result.nis / std::max(lidarInnovationGate, 1.0e-12)));
+    UpdateResult robust = validated_linear_update(prior, prior_covariance, z, h, H, R * inflation,
+                                                   SourceKind::lidar, lidarInnovationGate, true,
+                                                   lidarCovarianceFloor);
+    robust.robust_weight = 1.0 / inflation;
+    if (robust.success) {
+      x_ = robust.posterior; P_ = robust.posterior_covariance;
+      robust.decision = UpdateDecision::robust;
+      robust.reason = "primary_conflict_covariance_inflated";
+      robust.recovery_action = primary_conflict_streak_ >= primaryRecoveryRejectStreak
+        ? "wheel_quarantine_after_primary_conflict" : "none";
+      if (primary_conflict_streak_ >= primaryRecoveryRejectStreak) {
+        wheel_quarantined_ = true;
+        increment_counter(&FilterCounters::quarantined);
+      }
+      last_decision_ = robust.decision; last_reason_ = robust.reason; last_classification_ = "robust_primary";
+      write_diagnostic_update(measurement, robust, prior, prior_covariance, z, h, H, event_dt, source_dt);
+      return true;
+    }
+    if (sourceAnchoredOnConflict && primary_conflict_streak_ >= primaryRecoveryRejectStreak) {
+      x_ = prior; x_(0) = z(0); x_(1) = z(1); x_(2) = wrap_angle(z(2));
+      P_ = prior_covariance;
+      P_.block<3, 5>(0, 0).setZero(); P_.block<5, 3>(0, 0).setZero(); P_.block<3, 3>(0,0) = R;
+      UpdateResult recovered;
+      recovered.success = true; recovered.state_valid = true; recovered.decision = UpdateDecision::recovered;
+      recovered.reason = "primary_watchdog_reanchor"; recovered.recovery_action = "reanchor_primary_pose";
+      recovered.posterior = x_; recovered.posterior_covariance = P_; recovered.R = R; recovered.S = R;
+      recovered.S_raw = R; recovered.innovation = z - h; recovered.K = Eigen::MatrixXd::Zero(5,3);
+      recovered.correction = x_ - prior;
+      increment_counter(&FilterCounters::recovered);
+      last_decision_ = recovered.decision; last_reason_ = recovered.reason; last_classification_ = "recovered";
+      write_diagnostic_update(measurement, recovered, prior, prior_covariance, z, h, H, event_dt, source_dt);
+      return true;
+    }
+  }
+  last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+  write_diagnostic_update(measurement, result, prior, prior_covariance, z, h, H, event_dt, source_dt);
+  return false;
 }
 
-void AdaptiveOdomFilter::correction_visual_stage(double dt){
-    const Eigen::VectorXd prior_state = _X;
-    const Eigen::MatrixXd prior_covariance = _P;
-    Eigen::MatrixXd K(_N_STATES,_N_VISUAL), S(_N_VISUAL,_N_VISUAL), G(_N_VISUAL,_N_VISUAL), Gl(_N_VISUAL,_N_VISUAL), Q(_N_VISUAL,_N_VISUAL);
-    Eigen::VectorXd Y(_N_VISUAL), Y_raw(_N_VISUAL), hx(_N_VISUAL), KY(_N_STATES);
-    Eigen::MatrixXd H(_N_VISUAL,_N_STATES);
-    Eigen::MatrixXd I = Eigen::MatrixXd::Identity(_N_STATES,_N_STATES);
+bool AdaptiveOdomFilter::wheel_update(const PendingMeasurement &measurement, double event_dt, double source_dt)
+{
+  const NativeState prior = x_;
+  const NativeCovariance prior_covariance = P_;
+  UpdateResult result;
+  result.posterior = prior; result.posterior_covariance = prior_covariance; result.state_valid = state_valid();
+  if (!have_lidar_pose_) {
+    result.decision = UpdateDecision::prediction_only;
+    result.reason = "wheel_before_lidar_initialization";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    return false;
+  }
+  if (wheelInfiniteR) {
+    result.decision = UpdateDecision::prediction_only;
+    result.reason = "infinite_wheel_covariance";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    return false;
+  }
+  if (wheel_quarantined_) {
+    result.decision = UpdateDecision::rejected;
+    result.reason = "wheel_quarantined_after_primary_conflict";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    return false;
+  }
+  if (!measurement.covariance_reason.empty() && measurement.covariance_reason != "valid") {
+    result.decision = UpdateDecision::invalid; result.reason = measurement.covariance_reason;
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+    return false;
+  }
+  if (measurement.measurement.size() < 3 || measurement.covariance.rows() < 3 || measurement.covariance.cols() < 3 ||
+      !measurement.measurement.head(3).allFinite()) {
+    result.decision = UpdateDecision::invalid; result.reason = "invalid_wheel_measurement";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+    return false;
+  }
+  if (!std::isfinite(wheelVxCovarianceInflation) || wheelVxCovarianceInflation <= 0.0 ||
+      !std::isfinite(wheelWzCovarianceInflation) || wheelWzCovarianceInflation <= 0.0) {
+    result.decision = UpdateDecision::invalid; result.reason = "invalid_wheel_covariance_inflation";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+    return false;
+  }
+  std::vector<int> rows;
+  if (wheelUseVx) rows.push_back(0);
+  if (wheelUseWz) rows.push_back(2);
+  if (rows.empty()) {
+    result.decision = UpdateDecision::invalid; result.reason = "no_wheel_rows_enabled";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+    return false;
+  }
 
-    // measure model
-    hx = _X.block(6,0,6,1);
-    // visual measurement
-    if (_firstVisual){
-        _visualMeasureL = _visualMeasure;
-        _firstVisual = false;
+  Eigen::VectorXd z(rows.size()), h(rows.size());
+  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(rows.size(), 5);
+  Eigen::MatrixXd R(rows.size(), rows.size());
+  const auto gyro = imu_gyro_history_.latest_not_later_than(measurement.timestamp_ns, gyroMaxAgeSec);
+  const double gyro_wz = gyro ? gyro->wz : measurement.omegaz_imu;
+  const double disagreement = std::isfinite(gyro_wz) ? std::abs(measurement.measurement(2) - gyro_wz) : 0.0;
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    const int source_row = rows[i];
+    if (source_row == 0) {
+      z(i) = measurement.measurement(0) * wheelVxScale;
+      h(i) = prior(static_cast<int>(StateIndex::v));
+      H(i, static_cast<int>(StateIndex::v)) = 1.0;
+    } else {
+      z(i) = measurement.measurement(2);
+      h(i) = prior(static_cast<int>(StateIndex::wz));
+      H(i, static_cast<int>(StateIndex::wz)) = 1.0;
     }
-    Y_raw = indirect_odometry_measurement(_visualMeasure, _visualMeasureL, dt, 'v');
-    Y = _velocityVisualFilter.update(Y_raw, dt);
-
-    // Jacobian of hx with respect to the states
-    H = Eigen::MatrixXd::Zero(_N_VISUAL,_N_STATES);
-    H.block(0,6,6,6) = Eigen::MatrixXd::Identity(_N_VISUAL,_N_VISUAL);
-
-    // Error propagation
-    G = jacobian_odometry_measurement(_visualMeasure, _visualMeasureL, dt, 'v');
-    Gl = jacobian_odometry_measurementL(_visualMeasure, _visualMeasureL, dt, 'v');
-
-    Q =  G*_E_visual*G.transpose() + Gl*_E_visualL*Gl.transpose();
-
-    // Kalman's gain
-    S = H*_P*H.transpose() + Q;
-    // K = _P*H.transpose()*S.inverse();
-    Eigen::MatrixXd S_reg = S + _eps * Eigen::MatrixXd::Identity(S.rows(), S.cols());
-    K = _P * H.transpose() * S_reg.completeOrthogonalDecomposition().pseudoInverse();
-
-    // correction
-    KY = K*(Y - hx);
-    _X.block(0,0,3,1) = _X.block(0,0,3,1) + KY.block(0,0,3,1);
-    _X(3) = atan2(sin(_X(3) + KY(3)), cos(_X(3) + KY(3)));
-    _X(4) = atan2(sin(_X(4) + KY(4)), cos(_X(4) + KY(4)));
-    _X(5) = atan2(sin(_X(5) + KY(5)), cos(_X(5) + KY(5)));
-    _X.block(6,0,6,1) = _X.block(6,0,6,1) + KY.block(6,0,6,1);
-
-    // _P = _P - K*H*_P;
-    _P = (I - K*H)*_P*(I - K*H).transpose() + K*Q*K.transpose();
-    _P = 0.5 * (_P + _P.transpose());
-
-    if (_activeDiagnosticMeasurement) {
-        write_diagnostic_update(*_activeDiagnosticMeasurement, "visual", prior_state, prior_covariance, Y, hx, Y - hx, Q, S, K, KY, H, {"vx", "vy", "vz", "wx", "wy", "wz"}, {6, 7, 8, 9, 10, 11}, _activeDiagnosticEventDt, _activeDiagnosticSourceDt);
+    for (int j = 0; j < static_cast<int>(rows.size()); ++j) R(i, j) = measurement.covariance(source_row, rows[j]);
+  }
+  /* Congruence scaling preserves PSD and never changes z. */
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    const double si = std::sqrt(rows[i] == 0 ? wheelVxCovarianceInflation : wheelWzCovarianceInflation);
+    for (int j = 0; j < static_cast<int>(rows.size()); ++j) {
+      const double sj = std::sqrt(rows[j] == 0 ? wheelVxCovarianceInflation : wheelWzCovarianceInflation);
+      R(i, j) *= si * sj;
     }
-
-    // last measurement
-    _visualMeasureL = _visualMeasure;
-    _E_visualL = _E_visual;
+  }
+  if (gamma_vx > 0.0 || gamma_omegaz > 0.0) {
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+      const double gamma = rows[i] == 0 ? gamma_vx : gamma_omegaz;
+      const double added = std::clamp(gamma * std::max(0.0, disagreement - adaptiveDisagreementThreshold), 0.0, adaptiveMaxVariance);
+      R(i, i) += added;
+    }
+  }
+  result = validated_linear_update(prior, prior_covariance, z, h, H, R, SourceKind::wheel, wheelInnovationGate, true, wheelCovarianceFloor);
+  if (result.success) {
+    x_ = result.posterior; P_ = result.posterior_covariance;
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "fused";
+  } else {
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+  }
+  write_diagnostic_update(measurement, result, prior, prior_covariance, z, h, H, event_dt, source_dt);
+  return result.success;
 }
 
-//---------
-// Models
-//---------
-VectorXd AdaptiveOdomFilter::f_prediction_model(const VectorXd &x, double dt){
-    // state: {x, y, z, roll, pitch, yaw, vx, vy, vz, wx, wy, wz}
-    //        {         (world)         }{        (body)        }
-    Eigen::Matrix3d R, Rx, Ry, Rz, J;
-    Eigen::VectorXd xp(_N_STATES), Axdt(6), xNew(_N_STATES);
-    Eigen::MatrixXd A(6,6);
-
-    xNew = x;
-    xNew.block(7,0,4,1) = Eigen::VectorXd::Zero(4);
-
-    // Rotation matrix
-    Rx = Eigen::AngleAxisd(x(3), Eigen::Vector3d::UnitX());
-    Ry = Eigen::AngleAxisd(x(4), Eigen::Vector3d::UnitY());
-    Rz = Eigen::AngleAxisd(x(5), Eigen::Vector3d::UnitZ());
-    R = Rz*Ry*Rx;
-    
-    // Jacobian matrix
-    J << 1.0, sin(x(3))*tan(x(4)), cos(x(3))*tan(x(4)),
-            0.0, cos(x(3)), -sin(x(3)),
-            0.0, sin(x(3))/cos(x(4)), cos(x(3))/cos(x(4));
-    
-    // model
-    A = Eigen::MatrixXd::Identity(6,6);
-    A.block(0,0,3,3) = R;
-    A.block(3,3,3,3) = J;
-
-    // displacement
-    Axdt = A*xNew.block(6,0,6,1)*dt;
-    // position
-    xp.block(0,0,3,1) = x.block(0,0,3,1) + Axdt.block(0,0,3,1);
-    // orientation
-    xp(3) = atan2(sin(x(3) + Axdt(3)), cos(x(3) + Axdt(3)));
-    xp(4) = atan2(sin(x(4) + Axdt(4)), cos(x(4) + Axdt(4)));
-    xp(5) = atan2(sin(x(5) + Axdt(5)), cos(x(5) + Axdt(5))); 
-    // velocity
-    xp.block(6,0,6,1) = x.block(6,0,6,1);
-
-    return xp;
+bool AdaptiveOdomFilter::attitude_update(const PendingMeasurement &measurement, double event_dt, double source_dt)
+{
+  const NativeState prior = x_;
+  const NativeCovariance prior_covariance = P_;
+  UpdateResult result;
+  result.posterior = prior; result.posterior_covariance = prior_covariance;
+  if (!have_lidar_pose_) {
+    result.decision = UpdateDecision::prediction_only; result.reason = "imu_before_lidar_initialization";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    return false;
+  }
+  if (measurement.measurement.size() < 9 || measurement.covariance.rows() < 9 || measurement.covariance.cols() < 9 ||
+      !measurement.measurement.allFinite()) {
+    result.decision = UpdateDecision::invalid; result.reason = "invalid_imu_attitude";
+    write_diagnostic_update(measurement, result, prior, prior_covariance, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+    return false;
+  }
+  Eigen::VectorXd z(1), h(1); z(0) = measurement.measurement(8); h(0) = prior(2);
+  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(1, 5); H(0, 2) = 1.0;
+  Eigen::MatrixXd R(1, 1); R(0, 0) = measurement.covariance(8, 8);
+  result = validated_linear_update(prior, prior_covariance, z, h, H, R, SourceKind::imu, 3.841459, true, 0.0);
+  if (result.success) { x_ = result.posterior; P_ = result.posterior_covariance; last_classification_ = "fused"; }
+  else { last_classification_ = "prediction_only"; }
+  last_decision_ = result.decision; last_reason_ = result.reason;
+  write_diagnostic_update(measurement, result, prior, prior_covariance, z, h, H, event_dt, source_dt);
+  return result.success;
 }
 
-VectorXd AdaptiveOdomFilter::indirect_odometry_measurement(const VectorXd &u, const VectorXd &ul, double dt, char type){
-    Eigen::Matrix3d R, Rx, Ry, Rz, J;
-    Eigen::VectorXd up, u_diff; 
-    Eigen::MatrixXd A; 
-    int measure_dim = 0;
-
-    // model
-    switch (type){
-        case 'l':
-            measure_dim = _N_LIDAR;
-            up.resize(_N_LIDAR);
-            u_diff.resize(_N_LIDAR);
-            A.resize(_N_LIDAR,_N_LIDAR); 
-            A = Eigen::MatrixXd::Zero(_N_LIDAR,_N_LIDAR);
-
-            break;
-        case 'v':
-            measure_dim = _N_VISUAL;
-            up.resize(_N_VISUAL);
-            u_diff.resize(_N_VISUAL);
-            A.resize(_N_VISUAL,_N_VISUAL); 
-            A = Eigen::MatrixXd::Zero(_N_VISUAL,_N_VISUAL);
-            
-            break;
-        
-        default:
-            return Eigen::VectorXd();
-    }
-
-    if (dt <= _eps) {
-        return Eigen::VectorXd::Zero(measure_dim);
-    }
-
-    // Rotation matrix
-    Rx = Eigen::AngleAxisd(ul(3), Eigen::Vector3d::UnitX());
-    Ry = Eigen::AngleAxisd(ul(4), Eigen::Vector3d::UnitY());
-    Rz = Eigen::AngleAxisd(ul(5), Eigen::Vector3d::UnitZ());
-    R = Rz*Ry*Rx;
-    
-    // Jacobian matrix
-    J << 1.0, sin(ul(3))*tan(ul(4)), cos(ul(3))*tan(ul(4)),
-            0.0, cos(ul(3)), -sin(ul(3)),
-            0.0, sin(ul(3))/cos(ul(4)), cos(ul(3))/cos(ul(4));
-    
-    u_diff.block(0,0,3,1) = (u.block(0,0,3,1) - ul.block(0,0,3,1));
-    u_diff(3) = atan2(sin(u(3) - ul(3)),cos(u(3) - ul(3)));
-    u_diff(4) = atan2(sin(u(4) - ul(4)),cos(u(4) - ul(4)));
-    u_diff(5) = atan2(sin(u(5) - ul(5)),cos(u(5) - ul(5)));
-
-    // model
-    switch (type){
-        case 'l':                
-            u_diff = alpha_lidar*u_diff;
-
-            break;
-        case 'v':
-            u_diff = alpha_visual*u_diff;
-
-            break;
-        
-        default:
-            break;
-    }
-
-    A.block(0,0,3,3) = R.transpose();
-    A.block(3,3,3,3) = J.inverse();
-
-    up = A * u_diff / dt;
-
-    return up;
-
+void AdaptiveOdomFilter::emit_diagnostic(const std::string &record)
+{
+  std::lock_guard<std::mutex> lock(diagnostic_mutex_);
+  if (!diagnostics_enabled_ || !diagnostic_stream_.is_open()) return;
+  diagnostic_stream_ << record << '\n';
+  diagnostic_stream_.flush();
+  if (!diagnostic_stream_) {
+    increment_counter(&FilterCounters::writer_overflow);
+    execution_.store(ExecutionState::failed);
+  }
 }
 
-//----------
-// Jacobians
-//----------
-MatrixXd AdaptiveOdomFilter::jacobian_state(const VectorXd &x, double dt){
-    Eigen::MatrixXd J(_N_STATES,_N_STATES);
-    Eigen::VectorXd f0(_N_STATES), f1(_N_STATES), x_plus(_N_STATES);
+AdaptiveOdomFilter::StateSnapshot AdaptiveOdomFilter::publish_posterior(const PendingMeasurement &measurement, char model)
+{
+  StateSnapshot snapshot;
+  snapshot.native_state = x_;
+  snapshot.native_covariance = P_;
+  snapshot.state = expand_state(x_);
+  snapshot.covariance = expand_covariance(P_);
+  snapshot.timestamp_ns = measurement.timestamp_ns;
+  snapshot.timestamp = static_cast<double>(measurement.timestamp_ns) * 1.0e-9;
+  snapshot.sequence = ++next_snapshot_sequence_;
+  snapshot.event_sequence = measurement.assigned_event_sequence;
+  snapshot.result_sequence = last_result_sequence_;
+  snapshot.adapter_sequence = measurement.adapter_sequence;
+  snapshot.source_sequence = measurement.source_sequence;
+  snapshot.producer_id = measurement.producer_id;
+  snapshot.source = measurement.source;
+  snapshot.update_model = model;
+  snapshot.decision = last_decision_;
+  snapshot.reason = last_reason_;
+  snapshot.classification = last_classification_;
+  snapshot.lifecycle = lifecycle_.load();
+  snapshot.state_valid = have_lidar_pose_ && snapshot.lifecycle != LifecycleState::failed;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    ready_snapshots_.push_back(snapshot);
+    published_x_ = x_;
+    published_P_ = P_;
+  }
+  last_update_stamp_ns_.store(measurement.timestamp_ns);
+  increment_counter(&FilterCounters::state_result_emitted);
+  increment_counter(&FilterCounters::snapshots_produced);
 
-    f0 = f_prediction_model(x, dt);
-
-    double delta = 0.0001;
-    for (int i = 0; i < _N_STATES; ++i){
-        x_plus = x;
-        x_plus(i) = x_plus(i) + delta;
-
-        f1 = f_prediction_model(x_plus, dt);
-        
-        J.block(0,i,_N_STATES,1) = (f1 - f0)/delta;       
-        J(3,i) = atan2(sin(f1(3) - f0(3)),cos(f1(3) - f0(3)))/delta;
-        J(4,i) = atan2(sin(f1(4) - f0(4)),cos(f1(4) - f0(4)))/delta;
-        J(5,i) = atan2(sin(f1(5) - f0(5)),cos(f1(5) - f0(5)))/delta; 
-    }
-
-    return J;
+  std::ostringstream out;
+  out << "{\"schema_version\":\"v2.3\",\"record_type\":\"state_result\",\"state_result_id\":"
+      << snapshot.sequence << ",\"result_id\":" << snapshot.result_sequence << ",\"event_sequence\":"
+      << snapshot.event_sequence << ",\"adapter_sequence\":" << snapshot.adapter_sequence
+      << ",\"source_sequence\":"; json_optional_u64(out, snapshot.source_sequence);
+  out << ",\"producer_id\":"; json_string(out, snapshot.producer_id);
+  out << ",\"timestamp_ns\":" << snapshot.timestamp_ns << ",\"timestamp_s\":";
+  json_num(out, snapshot.timestamp);
+  out << ",\"source\":"; json_string(out, source_name(snapshot.source));
+  out << ",\"decision\":"; json_string(out, decision_name(snapshot.decision));
+  out << ",\"reason\":"; json_string(out, snapshot.reason);
+  out << ",\"state_valid\":" << (snapshot.state_valid ? "true" : "false")
+      << ",\"lifecycle\":"; json_string(out, lifecycle_name(snapshot.lifecycle));
+  out << ",\"execution\":"; json_string(out, execution_name(execution_.load()));
+  out << ",\"native_state_dim\":5,\"native_covariance_shape\":[5,5],\"native_state\":";
+  json_vector(out, snapshot.native_state);
+  out << ",\"native_covariance\":"; json_matrix(out, snapshot.native_covariance);
+  out << ",\"configuration_hash\":"; json_string(out, diagnostics_configuration_hash_); out << '}';
+  emit_diagnostic(out.str());
+  return snapshot;
 }
 
-MatrixXd AdaptiveOdomFilter::jacobian_odometry_measurement(const VectorXd &u, const VectorXd &ul, double dt, char type){
-    Eigen::MatrixXd J;
-    Eigen::VectorXd f0(_N_LIDAR), f1(_N_LIDAR), u_plus(_N_LIDAR);
-    double delta;
 
-    switch (type){
-        case 'l':
-            J.resize(_N_LIDAR,_N_LIDAR);
-            f0.resize(_N_LIDAR);
-            f1.resize(_N_LIDAR);
-            u_plus.resize(_N_LIDAR);
-
-            f0 = indirect_odometry_measurement(u, ul, dt, 'l');
-
-            delta = 0.0000001;
-            for (int i = 0; i < _N_LIDAR; ++i){
-                u_plus = u;
-                u_plus(i) = u_plus(i) + delta;
-
-                f1 = indirect_odometry_measurement(u_plus, ul, dt, 'l');
-            
-                J.block(0,i,_N_LIDAR,1) = (f1 - f0)/delta;       
-                J(3,i) = atan2(sin(f1(3) - f0(3)), cos(f1(3) - f0(3)))/delta;
-                J(4,i) = atan2(sin(f1(4) - f0(4)), cos(f1(4) - f0(4)))/delta;
-                J(5,i) = atan2(sin(f1(5) - f0(5)), cos(f1(5) - f0(5)))/delta; 
-            }
-
-            break;
-        case 'v':
-            J.resize(_N_VISUAL,_N_VISUAL);
-            f0.resize(_N_VISUAL);
-            f1.resize(_N_VISUAL);
-            u_plus.resize(_N_VISUAL);
-
-            f0 = indirect_odometry_measurement(u, ul, dt, 'v');
-
-            delta = 0.0000001;
-            for (int i = 0; i < _N_VISUAL; ++i){
-                u_plus = u;
-                u_plus(i) = u_plus(i) + delta;
-
-                f1 = indirect_odometry_measurement(u_plus, ul, dt, 'v');
-            
-                J.block(0,i,_N_VISUAL,1) = (f1 - f0)/delta;       
-                J(3,i) = atan2(sin(f1(3) - f0(3)),cos(f1(3) - f0(3)))/delta;
-                J(4,i) = atan2(sin(f1(4) - f0(4)),cos(f1(4) - f0(4)))/delta;
-                J(5,i) = atan2(sin(f1(5) - f0(5)),cos(f1(5) - f0(5)))/delta; 
-            }
-
-            break;
-        
-        default:
-            break;
-    }
-
-    return J;
+void AdaptiveOdomFilter::write_canonical_input_event(
+  const PendingMeasurement &measurement, const char *record_type)
+{
+  CanonicalEvent event = measurement;
+  event.event_sequence = measurement.assigned_event_sequence;
+  event.adapter_sequence = measurement.adapter_sequence;
+  const std::string encoded = serialize_canonical_event(event);
+  std::ostringstream out;
+  out << "{\"schema_version\":\"v2.4\",\"record_type\":";
+  json_string(out, record_type);
+  out << ",\"event_sequence\":" << measurement.assigned_event_sequence
+      << ",\"adapter_sequence\":" << measurement.adapter_sequence
+      << ",\"source_sequence\":";
+  json_optional_u64(out, measurement.source_sequence);
+  out << ",\"producer_id\":";
+  json_string(out, measurement.producer_id);
+  out << ",\"timestamp_ns\":" << measurement.timestamp_ns
+      << ",\"canonical_event_sha256\":";
+  json_string(out, sha256_hex(encoded));
+  out << ",\"canonical_event\":";
+  json_string(out, encoded);
+  out << ",\"merger_policy\":\"per_channel_watermark_bounded_lateness\"}";
+  emit_diagnostic(out.str());
 }
 
-MatrixXd AdaptiveOdomFilter::jacobian_odometry_measurementL(const VectorXd &u, const VectorXd &ul, double dt, char type){
-    Eigen::MatrixXd J;
-    Eigen::VectorXd f0(_N_LIDAR), f1(_N_LIDAR), ul_plus(_N_LIDAR);
-    double delta;
-
-    switch (type){
-        case 'l':
-            J.resize(_N_LIDAR,_N_LIDAR);
-            f0.resize(_N_LIDAR);
-            f1.resize(_N_LIDAR);
-            ul_plus.resize(_N_LIDAR);
-
-            f0 = indirect_odometry_measurement(u, ul, dt, 'l');
-
-            delta = 0.0000001;
-            for (int i = 0; i < _N_LIDAR; ++i){
-                ul_plus = ul;
-                ul_plus(i) = ul_plus(i) + delta;
-
-                f1 = indirect_odometry_measurement(u, ul_plus, dt, 'l');
-            
-                J.block(0,i,_N_LIDAR,1) = (f1 - f0)/delta;       
-                J(3,i) = atan2(sin(f1(3) - f0(3)), cos(f1(3) - f0(3)))/delta;
-                J(4,i) = atan2(sin(f1(4) - f0(4)), cos(f1(4) - f0(4)))/delta;
-                J(5,i) = atan2(sin(f1(5) - f0(5)), cos(f1(5) - f0(5)))/delta;
-            }
-
-            break;
-        case 'v':
-            J.resize(_N_VISUAL,_N_VISUAL);
-            f0.resize(_N_VISUAL);
-            f1.resize(_N_VISUAL);
-            ul_plus.resize(_N_VISUAL);
-
-            f0 = indirect_odometry_measurement(u, ul, dt, 'v');
-
-            delta = 0.0000001;
-            for (int i = 0; i < _N_VISUAL; ++i){
-                ul_plus = ul;
-                ul_plus(i) = ul_plus(i) + delta;
-
-                f1 = indirect_odometry_measurement(u, ul_plus, dt, 'v');
-            
-                J.block(0,i,_N_VISUAL,1) = (f1 - f0)/delta;       
-                J(3,i) = atan2(sin(f1(3) - f0(3)), cos(f1(3) - f0(3)))/delta;
-                J(4,i) = atan2(sin(f1(4) - f0(4)), cos(f1(4) - f0(4)))/delta;
-                J(5,i) = atan2(sin(f1(5) - f0(5)), cos(f1(5) - f0(5)))/delta;
-            }
-
-            break;
-        
-        default:
-            break;
-    }
-
-    return J;
-}
-
-//--------------
-// run
-//--------------
-void AdaptiveOdomFilter::enqueue_measurement(PendingMeasurement measurement){
-    std::lock_guard<std::mutex> lock(_mutex);
-
-    const bool enabled =
-        (measurement.kind == adaptive_odom_filter::MeasurementKind::imu && enableImu) ||
-        (measurement.kind == adaptive_odom_filter::MeasurementKind::wheel && enableWheel) ||
-        (measurement.kind == adaptive_odom_filter::MeasurementKind::lidar && enableLidar) ||
-        (measurement.kind == adaptive_odom_filter::MeasurementKind::visual && enableVisual);
-    if (!enabled) {
-        write_diagnostic_event(measurement, "disabled", 0.0, measurement.source_dt);
-        return;
-    }
-
-    measurement.sequence = _nextMeasurementSequence++;
-    if (!std::isfinite(measurement.stamp)) {
-        double latest_stamp = _haveEventStamp ? _lastEventStamp : 0.0;
-        for (const auto& pending : _pendingMeasurements) {
-            latest_stamp = std::max(latest_stamp, pending.stamp);
-        }
-        measurement.stamp = latest_stamp + std::max(measurement.source_dt, _eps);
-    }
-
-    if (!std::isfinite(measurement.stamp)) {
-        RCLCPP_WARN(rclcpp::get_logger("adaptive_odom_filter"),
-                    "Dropping measurement with non-finite timestamp");
-        return;
-    }
-    _maxSeenStamp = std::max(_maxSeenStamp, measurement.stamp);
-    if (_haveEventStamp &&
-        measurement.stamp + _eps < _lastEventStamp - measurementReorderWindowSec) {
-        RCLCPP_WARN(rclcpp::get_logger("adaptive_odom_filter"),
-                    "Dropping late measurement at %.9f; processed time is %.9f "
-                    "and reorder window is %.3f s",
-                    measurement.stamp, _lastEventStamp, measurementReorderWindowSec);
-        write_diagnostic_event(measurement, "stale_rejected", 0.0, measurement.source_dt);
-        return;
-    }
-
-    _haveEnqueueWallTime = true;
-    _lastEnqueueWallTime = std::chrono::steady_clock::now();
-    _pendingMeasurements.push_back(std::move(measurement));
-    std::stable_sort(
-        _pendingMeasurements.begin(), _pendingMeasurements.end(),
-        [](const PendingMeasurement& lhs, const PendingMeasurement& rhs){
-            if (lhs.stamp != rhs.stamp) {
-                return lhs.stamp < rhs.stamp;
-            }
-            const int lhs_order = adaptive_odom_filter::measurement_kind_order(lhs.kind);
-            const int rhs_order = adaptive_odom_filter::measurement_kind_order(rhs.kind);
-            if (lhs_order != rhs_order) {
-                return lhs_order < rhs_order;
-            }
-            return lhs.sequence < rhs.sequence;
-        });
-}
-
-void AdaptiveOdomFilter::process_measurement(const PendingMeasurement& measurement){
-    const std::size_t source_index = static_cast<std::size_t>(measurement.kind);
-    if (_haveEventStamp && measurement.stamp + _eps < _lastEventStamp) {
-        RCLCPP_WARN(rclcpp::get_logger("adaptive_odom_filter"),
-                    "Dropping stale measurement at %.9f below processed time %.9f",
-                    measurement.stamp, _lastEventStamp);
-        write_diagnostic_event(measurement, "stale_rejected", 0.0, measurement.source_dt);
-        return;
-    }
-    const bool first_source_measurement = !_haveSourceStamp[source_index];
-    double source_dt = measurement.source_dt;
-    if (!first_source_measurement) {
-        if (measurement.stamp <= _lastSourceStamp[source_index] + _eps) {
-            RCLCPP_WARN(rclcpp::get_logger("adaptive_odom_filter"),
-                        "Dropping duplicate/decreasing source timestamp %.9f",
-                        measurement.stamp);
-            write_diagnostic_event(measurement, "duplicate_rejected", 0.0, source_dt);
-            return;
-        }
-        source_dt = measurement.stamp - _lastSourceStamp[source_index];
-    }
-    _lastSourceStamp[source_index] = measurement.stamp;
-    _haveSourceStamp[source_index] = true;
-
-    double event_dt = 0.0;
-    if (_haveEventStamp) {
-        event_dt = measurement.stamp - _lastEventStamp;
-        if (event_dt > _eps) {
-            prediction_stage(event_dt);
-        }
-    }
-    _lastEventStamp = measurement.stamp;
-    _activeDiagnosticMeasurement = &measurement;
-    _activeDiagnosticEventDt = event_dt;
-    _activeDiagnosticSourceDt = source_dt;
-    _haveEventStamp = true;
-
-    if (measurement.kind == adaptive_odom_filter::MeasurementKind::imu) {
-        if (measurement.measurement.size() > 5) {
-            _imuGyroHistory.add(measurement.stamp, measurement.measurement(5), measurement.sequence);
-        }
-        if (!enableImu) {
-            return;
-        }
-        _imuMeasure = measurement.measurement;
-        _E_imu = measurement.covariance;
-        _imu_dt = std::max(source_dt, 0.0);
-        correction_imu_stage(_imu_dt);
-        if (outputModelFilter == '\0' || outputModelFilter == 'i') {
-            _V = _X;
-            _PV = _P;
-            _lastUpdateModel = 'i';
-            _lastUpdateStamp = measurement.stamp;
-            ++_stateSequence;
-        }
-        return;
-    }
-
-    if (measurement.kind == adaptive_odom_filter::MeasurementKind::wheel) {
-        if (!enableWheel || first_source_measurement || source_dt <= _eps) {
-            return;
-        }
-        _wheelMeasure = measurement.measurement;
-        if (wheel_type_func == 1) {
-            _E_wheel = measurement.covariance;
-        } else {
-            double omegaz_imu = measurement.omegaz_imu;
-            if (const auto associated = _imuGyroHistory.latest_not_later_than(measurement.stamp, 0.010)) {
-                omegaz_imu = associated->wz;
-            } else {
-                ++_missingCausalImuAssociations;
-            }
-            // Do not fabricate d when no causal gyro sample is available.
-            // The configured non-adaptive covariance is the safe fallback.
-            _E_wheel = std::isfinite(omegaz_imu)
-                ? wheelOdometryAdaptiveCovariance(_wheelMeasure(2), omegaz_imu)
-                : measurement.covariance;
-        }
-        _wheel_dt = source_dt;
-        correction_wheel_stage(_wheel_dt);
-        if (outputModelFilter == '\0' || outputModelFilter == 'w') {
-            _V = _X;
-            _PV = _P;
-            _lastUpdateModel = 'w';
-            _lastUpdateStamp = measurement.stamp;
-            ++_stateSequence;
-        }
-        return;
-    }
-
-    if (measurement.kind == adaptive_odom_filter::MeasurementKind::lidar) {
-        if (!enableLidar) {
-            return;
-        }
-        _lidarMeasure = measurement.measurement;
-        _E_lidar = measurement.covariance;
-        _lidarCovarianceIsTwist = measurement.covariance_is_twist;
-        _lidar_dt = std::max(source_dt, 0.0);
-        if (first_source_measurement || source_dt <= _eps) {
-            _lidarMeasureL = _lidarMeasure;
-            _E_lidarL = _E_lidar;
-            _lidarCovarianceIsTwistL = _lidarCovarianceIsTwist;
-            _firstLidar = false;
-            return;
-        }
-        correction_lidar_stage(_lidar_dt);
-        if (outputModelFilter == '\0' || outputModelFilter == 'l') {
-            _V = _X;
-            _PV = _P;
-            _lastUpdateModel = 'l';
-            _lastUpdateStamp = measurement.stamp;
-            ++_stateSequence;
-        }
-        return;
-    }
-
-    if (measurement.kind == adaptive_odom_filter::MeasurementKind::visual) {
-        if (!enableVisual) {
-            return;
-        }
-        _visualMeasure = measurement.measurement;
-        _E_visual = measurement.covariance;
-        _visual_dt = std::max(source_dt, 0.0);
-        if (first_source_measurement || source_dt <= _eps) {
-            _visualMeasureL = _visualMeasure;
-            _E_visualL = _E_visual;
-            _firstVisual = false;
-            return;
-        }
-        correction_visual_stage(_visual_dt);
-        if (outputModelFilter == '\0' || outputModelFilter == 'v') {
-            _V = _X;
-            _PV = _P;
-            _lastUpdateModel = 'v';
-            _lastUpdateStamp = measurement.stamp;
-            ++_stateSequence;
-        }
-    }
-}
-
-void AdaptiveOdomFilter::run(){
-    rclcpp::Rate idle_rate(std::max(freq, 1.0));
-    while (_running && rclcpp::ok()) {
-        PendingMeasurement measurement;
-        bool have_measurement = false;
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            const double reorder_window = std::max(measurementReorderWindowSec, 0.0);
-            const bool watermark_ready = !_pendingMeasurements.empty() &&
-                _pendingMeasurements.front().stamp <= _maxSeenStamp - reorder_window;
-            const bool idle_flush = !_pendingMeasurements.empty() && _haveEnqueueWallTime &&
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - _lastEnqueueWallTime).count() >= reorder_window;
-            if (watermark_ready || idle_flush) {
-                measurement = std::move(_pendingMeasurements.front());
-                _pendingMeasurements.erase(_pendingMeasurements.begin());
-                have_measurement = true;
-                process_measurement(measurement);
-            }
-        }
-        if (!have_measurement) {
-            idle_rate.sleep();
-        }
-    }
-}
-
-//---------------------------
-// covariances functions
-//---------------------------
-MatrixXd AdaptiveOdomFilter::adaptive_covariance(double fCorner, double fSurf){
-    Eigen::MatrixXd Q(6,6);
-    double cov_x = l_min;
-    double cov_y = l_min;
-    double cov_z = l_min;
-    double cov_phi = l_min;
-    double cov_psi = l_min;
-    double cov_theta = l_min;
-    
-    // heuristic
-    switch(lidar_type_func){
-        case 0:
-            cov_x     = lidarG*((nCorner - min(fCorner,nCorner))/nCorner + l_min);
-            cov_y     = lidarG*((nCorner - min(fCorner,nCorner))/nCorner + l_min);
-            cov_psi   = lidarG*((nCorner - min(fCorner,nCorner))/nCorner + l_min);
-            cov_z     = lidarG*((nSurf - min(fSurf,nSurf))/nSurf + l_min);
-            cov_phi   = lidarG*((nSurf - min(fSurf,nSurf))/nSurf + l_min);
-            cov_theta = lidarG*((nSurf - min(fSurf,nSurf))/nSurf + l_min);
-            break;
-        case 1:
-            cov_x     = lidarG*exp(-lidarG*(nCorner - min(fCorner,nCorner))/nCorner) + l_min;
-            cov_y     = lidarG*exp(-lidarG*(nCorner - min(fCorner,nCorner))/nCorner) + l_min;
-            cov_psi   = lidarG*exp(-lidarG*(nCorner - min(fCorner,nCorner))/nCorner) + l_min;
-            cov_z     = lidarG*exp(-lidarG*(nSurf -   min(fSurf,nSurf))/nSurf) + l_min;
-            cov_phi   = lidarG*exp(-lidarG*(nSurf -   min(fSurf,nSurf))/nSurf) + l_min;
-            cov_theta = lidarG*exp(-lidarG*(nSurf -   min(fSurf,nSurf))/nSurf) + l_min;
-            break;
-    }
-    
-    Q = MatrixXd::Zero(6,6);
-    Q(0,0) = Gx*cov_x;
-    Q(1,1) = Gy*cov_y;
-    Q(2,2) = Gz*cov_z;
-    Q(3,3) = Gphi*cov_phi;
-    Q(4,4) = Gtheta*cov_theta;
-    Q(5,5) = Gpsi*cov_psi;
-
-    return Q;
-}
-
-MatrixXd AdaptiveOdomFilter::adaptive_visual_covariance(double IntensityIn){
-    Eigen::MatrixXd Q(6,6);
-    double cov = l_min;
-    double Intensity;
-
-    Intensity = (IntensityIn - minIntensity)/(maxIntensity - minIntensity);
-    
-    // heuristic
-    switch(visual_type_func){
-        case 0:
-            cov = visualG*((1.0 - min(Intensity,1.0))/1.0 + l_min);
-            break;
-        case 1:
-            cov = visualG*exp(-visualG*Intensity) + l_min;
-            break;
-    }
-    
-    flush_pending_measurements();
-    std::lock_guard<std::mutex> lock(_mutex);
-    if (_diagnosticStream.is_open()) {
-        _diagnosticStream.flush();
-        _diagnosticStream.close();
-    }
-    return Q;
-}
-
-MatrixXd AdaptiveOdomFilter::wheelOdometryAdaptiveCovariance(double omegaz_wheel_odom, double omegaz_imu){
-    Eigen::MatrixXd E = Eigen::MatrixXd::Zero(3,3);
-
-    E(0,0) = gamma_vx * abs(omegaz_wheel_odom - omegaz_imu) + delta_vx;
-    E(1,1) = wheelOffset;
-    E(2,2) = gamma_omegaz * abs(omegaz_wheel_odom - omegaz_imu) + delta_omegaz;
-
-    return E;
-}     
-
-//**************************
-// PUBLIC FUNCTIONS
-void AdaptiveOdomFilter::write_diagnostic_event(
-    const PendingMeasurement& measurement, const char* decision,
-    double event_dt, double source_dt) {
-    if (!_diagnosticsEnabled || !_diagnosticStream.is_open()) return;
-    _diagnosticStream << "{\"record_type\":\"measurement_event\",\"source\":";
-    json_string(_diagnosticStream, diagnostic_source(measurement.kind));
-    _diagnosticStream << ",\"enabled\":" << (decision && std::string(decision) != "disabled" ? "true" : "false")
-                      << ",\"decision\":";
-    json_string(_diagnosticStream, decision ? decision : "unknown");
-    _diagnosticStream << ",\"source_sequence\":" << measurement.sequence
-                      << ",\"arrival_timestamp\":";
-    json_number(_diagnosticStream, measurement.arrival_timestamp);
-    _diagnosticStream << ",\"record_timestamp\":null,\"header_timestamp\":";
-    json_number(_diagnosticStream, measurement.stamp);
-    _diagnosticStream << ",\"processed_timestamp\":";
-    json_number(_diagnosticStream, _lastEventStamp);
-    _diagnosticStream << ",\"event_dt\":";
-    json_number(_diagnosticStream, event_dt);
-    _diagnosticStream << ",\"source_dt\":";
-    json_number(_diagnosticStream, source_dt);
-    _diagnosticStream << ",\"configuration_hash\":";
-    json_string(_diagnosticStream, _diagnosticsConfigurationHash);
-    _diagnosticStream << "}\n";
-    _diagnosticStream.flush();
+void AdaptiveOdomFilter::write_diagnostic_event(const PendingMeasurement &measurement, const char *decision, double event_dt, double source_dt, const char *record_type)
+{
+  std::ostringstream out;
+  out << "{\"schema_version\":\"v2.3\",\"record_type\":"; json_string(out, record_type); out << ",\"event_sequence\":"
+      << measurement.assigned_event_sequence << ",\"adapter_sequence\":" << measurement.adapter_sequence
+      << ",\"source_sequence\":"; json_optional_u64(out, measurement.source_sequence);
+  out << ",\"producer_id\":"; json_string(out, measurement.producer_id);
+  out << ",\"source\":"; json_string(out, source_name(measurement.source));
+  out << ",\"timestamp_ns\":" << measurement.timestamp_ns << ",\"decision\":"; json_string(out, decision);
+  out << ",\"event_dt\":"; json_num(out, event_dt); out << ",\"source_dt\":"; json_num(out, source_dt);
+  out << ",\"configuration_hash\":"; json_string(out, diagnostics_configuration_hash_); out << '}';
+  emit_diagnostic(out.str());
 }
 
 void AdaptiveOdomFilter::write_diagnostic_update(
-    const PendingMeasurement& measurement, const char* source,
-    const Eigen::VectorXd& prior_state,
-    const Eigen::MatrixXd& prior_covariance,
-    const Eigen::VectorXd& z, const Eigen::VectorXd& h,
-    const Eigen::VectorXd& innovation, const Eigen::MatrixXd& R,
-    const Eigen::MatrixXd& S, const Eigen::MatrixXd& K,
-    const Eigen::VectorXd& Kr, const Eigen::MatrixXd& H,
-    const std::vector<std::string>& row_names,
-    const std::vector<int>& state_indices, double event_dt, double source_dt) {
-    if (!_diagnosticsEnabled || !_diagnosticStream.is_open()) return;
-    _diagnosticStream << "{\"record_type\":\"ekf_update\",\"source\":";
-    json_string(_diagnosticStream, source ? source : "unknown");
-    _diagnosticStream << ",\"enabled\":true,\"decision\":\"processed\",\"source_sequence\":"
-                      << measurement.sequence << ",\"arrival_timestamp\":";
-    json_number(_diagnosticStream, measurement.arrival_timestamp);
-    _diagnosticStream << ",\"record_timestamp\":null,\"header_timestamp\":";
-    json_number(_diagnosticStream, measurement.stamp);
-    _diagnosticStream << ",\"processed_timestamp\":";
-    json_number(_diagnosticStream, measurement.stamp);
-    _diagnosticStream << ",\"event_dt\":";
-    json_number(_diagnosticStream, event_dt);
-    _diagnosticStream << ",\"source_dt\":";
-    json_number(_diagnosticStream, source_dt);
-    _diagnosticStream << ",\"late_decision\":\"accepted\",\"prior_state\":";
-    json_vector(_diagnosticStream, prior_state);
-    _diagnosticStream << ",\"posterior_state\":";
-    json_vector(_diagnosticStream, _X);
-    _diagnosticStream << ",\"prior_covariance\":";
-    json_matrix(_diagnosticStream, prior_covariance);
-    _diagnosticStream << ",\"posterior_covariance\":";
-    json_matrix(_diagnosticStream, _P);
-    _diagnosticStream << ",\"z\":";
-    json_vector(_diagnosticStream, z);
-    _diagnosticStream << ",\"h_x\":";
-    json_vector(_diagnosticStream, h);
-    _diagnosticStream << ",\"innovation_r\":";
-    json_vector(_diagnosticStream, innovation);
-    _diagnosticStream << ",\"R\":";
-    json_matrix(_diagnosticStream, R);
-    _diagnosticStream << ",\"S\":";
-    json_matrix(_diagnosticStream, S);
-    _diagnosticStream << ",\"K\":";
-    json_matrix(_diagnosticStream, K);
-    _diagnosticStream << ",\"Kr\":";
-    json_vector(_diagnosticStream, Kr);
-    _diagnosticStream << ",\"H\":";
-    json_matrix(_diagnosticStream, H);
-    _diagnosticStream << ",\"measurement_row_names\":";
-    json_string_array(_diagnosticStream, row_names);
-    _diagnosticStream << ",\"state_indices\":";
-    json_int_array(_diagnosticStream, state_indices);
-    _diagnosticStream << ",\"covariance_checks\":{\"prior\":";
-    json_covariance_checks(_diagnosticStream, prior_covariance);
-    _diagnosticStream << ",\"posterior\":";
-    json_covariance_checks(_diagnosticStream, _P);
-    _diagnosticStream << ",\"R\":";
-    json_covariance_checks(_diagnosticStream, R);
-    _diagnosticStream << ",\"S\":";
-    json_covariance_checks(_diagnosticStream, S);
-    _diagnosticStream << "},\"configuration_hash\":";
-    json_string(_diagnosticStream, _diagnosticsConfigurationHash);
-    _diagnosticStream << ",\"state_update_sequence\":" << _stateSequence
-                      << ",\"update_model\":";
-    json_string(_diagnosticStream, source ? source : "unknown");
-    _diagnosticStream << "}\n";
-    _diagnosticStream.flush();
+  const PendingMeasurement &measurement, const UpdateResult &result, const Eigen::VectorXd &prior,
+  const Eigen::MatrixXd &prior_covariance, const Eigen::VectorXd &z, const Eigen::VectorXd &h,
+  const Eigen::MatrixXd &H, double event_dt, double source_dt, const char *record_type)
+{
+  last_result_sequence_ = ++next_result_sequence_;
+  std::ostringstream out;
+  out << "{\"schema_version\":\"v2.3\",\"record_type\":"; json_string(out, record_type);
+  out << ",\"result_id\":" << last_result_sequence_ << ",\"event_sequence\":" << measurement.assigned_event_sequence
+      << ",\"adapter_sequence\":" << measurement.adapter_sequence << ",\"source_sequence\":";
+  json_optional_u64(out, measurement.source_sequence);
+  out << ",\"producer_id\":"; json_string(out, measurement.producer_id);
+  out << ",\"source\":"; json_string(out, source_name(measurement.source));
+  out << ",\"timestamp_ns\":" << measurement.timestamp_ns << ",\"decision\":"; json_string(out, decision_name(result.decision));
+  out << ",\"reason\":"; json_string(out, result.reason);
+  out << ",\"source_validity_reason\":"; json_string(out, result.source_validity_reason.empty() ? measurement.covariance_reason : result.source_validity_reason);
+  out << ",\"native_state_dim\":5,\"native_covariance_shape\":[5,5],\"measurement_dim\":" << z.size();
+  out << ",\"prior_state\":"; json_vector(out, prior); out << ",\"posterior_state\":"; json_vector(out, result.posterior);
+  out << ",\"prior_covariance\":"; json_matrix(out, prior_covariance); out << ",\"posterior_covariance\":";
+  json_matrix(out, result.posterior_covariance);
+  out << ",\"z\":"; json_vector(out, z); out << ",\"h_x\":"; json_vector(out, h);
+  out << ",\"innovation\":"; json_vector(out, result.innovation); out << ",\"H\":"; json_matrix(out, H);
+  out << ",\"R\":"; json_matrix(out, result.R); out << ",\"S_raw\":"; json_matrix(out, result.S_raw);
+  out << ",\"S\":"; json_matrix(out, result.S); out << ",\"K\":"; json_matrix(out, result.K);
+  out << ",\"correction\":"; json_vector(out, result.correction);
+  out << ",\"nis\":"; json_num(out, result.nis); out << ",\"gate_threshold\":"; json_num(out, result.threshold);
+  out << ",\"robust_weight\":"; json_num(out, result.robust_weight);
+  out << ",\"innovation_condition_number\":"; json_num(out, result.condition_number);
+  out << ",\"innovation_minimum_eigenvalue\":"; json_num(out, result.minimum_eigenvalue);
+  out << ",\"regularization_action\":"; json_string(out, result.regularization_action);
+  out << ",\"recovery_action\":"; json_string(out, result.recovery_action);
+  out << ",\"event_dt\":"; json_num(out, event_dt); out << ",\"source_dt\":"; json_num(out, source_dt);
+  out << ",\"configuration_hash\":"; json_string(out, diagnostics_configuration_hash_); out << '}';
+  emit_diagnostic(out.str());
 }
 
-void AdaptiveOdomFilter::configure_diagnostics(
-    bool enabled, const std::string& path, const std::string& configuration_hash) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    if (_diagnosticStream.is_open()) _diagnosticStream.close();
-    _diagnosticsEnabled = enabled && !path.empty();
-    _diagnosticsPath = path;
-    _diagnosticsConfigurationHash = configuration_hash;
-    if (_diagnosticsEnabled) {
-        _diagnosticStream.open(_diagnosticsPath, std::ios::out | std::ios::app);
-        if (!_diagnosticStream.is_open()) {
-            _diagnosticsEnabled = false;
-            RCLCPP_ERROR(rclcpp::get_logger("adaptive_odom_filter"),
-                         "Could not open diagnostic trace: %s", _diagnosticsPath.c_str());
-        }
+void AdaptiveOdomFilter::write_terminal_record(const std::string &reason)
+{
+  bool expected = false;
+  if (!terminal_written_.compare_exchange_strong(expected, true)) return;
+  const FilterCounters count = counters();
+  const bool identities = count.adapter_received == count.adapter_accepted + count.adapter_rejected &&
+                        count.enqueued == count.processed && count.state_result_emitted == count.snapshots_produced &&
+                        count.snapshots_published == count.publish_succeeded &&
+                        count.result_drained == count.state_result_emitted &&
+                        count.publish_succeeded + count.publish_failed == count.result_drained;
+  const bool complete = identities && count.writer_overflow == 0;
+  std::ostringstream out;
+  out << "{\"schema_version\":\"v2.3\",\"record_type\":\"terminal\",\"complete\":" << (complete ? "true" : "false") << ",\"close_reason\":";
+  json_string(out, reason);
+  out << ",\"terminal_counter_identities\":" << (identities ? "true" : "false");
+  out << ",\"execution\":"; json_string(out, execution_name(execution_.load()));
+  out << ",\"adapter_received\":" << count.adapter_received << ",\"adapter_rejected\":" << count.adapter_rejected
+      << ",\"adapter_accepted\":" << count.adapter_accepted << ",\"enqueued\":" << count.enqueued
+      << ",\"terminally_rejected\":" << count.terminally_rejected << ",\"processed\":" << count.processed
+      << ",\"update_attempted\":" << count.update_attempted << ",\"update_accepted\":" << count.update_accepted
+      << ",\"update_rejected\":" << count.update_rejected << ",\"state_result_emitted\":" << count.state_result_emitted
+      << ",\"result_drained\":" << count.result_drained << ",\"publish_succeeded\":" << count.publish_succeeded
+      << ",\"publish_failed\":" << count.publish_failed
+      << ",\"received\":" << count.received << ",\"validated\":" << count.validated
+      << ",\"invalid\":" << count.invalid << ",\"rejected\":" << count.rejected
+      << ",\"initialized\":" << count.initialized << ",\"anchored\":" << count.anchored
+      << ",\"recovered\":" << count.recovered << ",\"quarantined\":" << count.quarantined
+      << ",\"failed\":" << count.failed << ",\"snapshots_produced\":" << count.snapshots_produced
+      << ",\"snapshots_published\":" << count.snapshots_published << ",\"duplicate_rejected\":" << count.duplicate_rejected
+      << ",\"stale_rejected\":" << count.stale_rejected << ",\"writer_backlog\":" << count.writer_backlog
+      << ",\"writer_overflow\":" << count.writer_overflow
+      << ",\"merger_late_rejected\":" << count.merger_late_rejected
+      << ",\"merger_pressure_rejected\":" << count.merger_pressure_rejected
+      << ",\"no_op_bypassed\":" << count.no_op_bypassed << '}';
+  emit_diagnostic(out.str());
+  std::lock_guard<std::mutex> lock(diagnostic_mutex_);
+  if (diagnostic_stream_.is_open()) {
+    diagnostic_stream_.flush();
+    diagnostic_stream_.close();
+  }
+}
+
+
+void AdaptiveOdomFilter::configure_event_merger_locked()
+{
+  std::vector<SourceKind> required;
+  if (enableImu && (enableImuAttitudeUpdate || enableImuGyroIndicator)) required.push_back(SourceKind::imu);
+  if (enableWheel) required.push_back(SourceKind::wheel);
+  if (enableVisual) required.push_back(SourceKind::visual);
+  if (enableLidar) required.push_back(SourceKind::lidar);
+  const long double lateness = std::max(0.0, measurementReorderWindowSec) * 1.0e9L;
+  const StampNs lateness_ns = lateness >= static_cast<long double>(std::numeric_limits<StampNs>::max())
+    ? std::numeric_limits<StampNs>::max() : static_cast<StampNs>(std::llround(lateness));
+  event_merger_.configure(required, lateness_ns, mergerQueueSize);
+  merger_configured_ = true;
+}
+
+void AdaptiveOdomFilter::move_released_measurements_locked()
+{
+  for (CanonicalEvent event : event_merger_.release_ready()) {
+    PendingMeasurement measurement;
+    static_cast<CanonicalEvent &>(measurement) = std::move(event);
+    measurement.assigned_event_sequence = measurement.event_sequence.value_or(0);
+    write_canonical_input_event(measurement, "canonical_engine_input_event");
+    pending_measurements_.push_back(std::move(measurement));
+  }
+}
+
+void AdaptiveOdomFilter::enqueue_measurement(PendingMeasurement measurement)
+{
+  bool accepted = false;
+  std::string rejection_reason;
+  {
+    std::lock_guard<std::mutex> lock(ingress_mutex_);
+    if (!merger_configured_) configure_event_merger_locked();
+    measurement.assigned_event_sequence = next_event_sequence_++;
+    measurement.event_sequence = measurement.assigned_event_sequence;
+    measurement.adapter_sequence = ++next_adapter_sequence_;
+    increment_counter(&FilterCounters::adapter_received);
+    increment_counter(&FilterCounters::received);
+    write_canonical_input_event(measurement);
+    if (!accepting_.load() || finish_requested_.load()) {
+      rejection_reason = "terminally_rejected_after_finish";
+      increment_counter(&FilterCounters::adapter_rejected);
+      increment_counter(&FilterCounters::terminally_rejected);
+    } else {
+      CanonicalEvent canonical = measurement;
+      if (!event_merger_.submit(std::move(canonical), rejection_reason)) {
+        increment_counter(&FilterCounters::adapter_rejected);
+        increment_counter(&FilterCounters::terminally_rejected);
+        if (rejection_reason == "late_beyond_watermark") increment_counter(&FilterCounters::merger_late_rejected);
+        if (rejection_reason == "merger_queue_pressure") increment_counter(&FilterCounters::merger_pressure_rejected);
+      } else {
+        increment_counter(&FilterCounters::adapter_accepted);
+        increment_counter(&FilterCounters::validated);
+        increment_counter(&FilterCounters::enqueued);
+        move_released_measurements_locked();
+        accepted = true;
+      }
     }
+  }
+  if (accepted) {
+    ingress_cv_.notify_one();
+  } else {
+    write_canonical_input_event(measurement, "canonical_input_rejection");
+    write_diagnostic_event(measurement, rejection_reason.c_str(), 0.0, measurement.source_dt, "adapter_rejection");
+  }
 }
 
-void AdaptiveOdomFilter::flush_pending_measurements() {
-    std::lock_guard<std::mutex> lock(_mutex);
-    while (!_pendingMeasurements.empty()) {
-        PendingMeasurement measurement = std::move(_pendingMeasurements.front());
-        _pendingMeasurements.erase(_pendingMeasurements.begin());
-        process_measurement(measurement);
+AdaptiveOdomFilter::StateSnapshot AdaptiveOdomFilter::process_measurement(
+  const PendingMeasurement &measurement, bool count_ingress)
+{
+  (void)count_ingress;
+  const auto account_and_publish = [&](char model) {
+    increment_counter(&FilterCounters::processed);
+    if (measurement.source != SourceKind::imu || enableImuAttitudeUpdate) {
+      increment_counter(&FilterCounters::update_attempted);
+      switch (last_decision_) {
+        case UpdateDecision::initialized:
+        case UpdateDecision::processed:
+        case UpdateDecision::robust:
+        case UpdateDecision::source_anchored:
+        case UpdateDecision::recovered:
+          increment_counter(&FilterCounters::update_accepted); break;
+        case UpdateDecision::rejected:
+        case UpdateDecision::invalid:
+        case UpdateDecision::failed:
+          increment_counter(&FilterCounters::update_rejected); break;
+        case UpdateDecision::prediction_only: break;
+      }
     }
-    if (_diagnosticStream.is_open()) _diagnosticStream.flush();
-}
+    if (last_decision_ == UpdateDecision::invalid) increment_counter(&FilterCounters::invalid);
+    if (last_decision_ == UpdateDecision::rejected) increment_counter(&FilterCounters::rejected);
+    if (last_decision_ == UpdateDecision::failed) increment_counter(&FilterCounters::failed);
+    if (last_decision_ == UpdateDecision::initialized) increment_counter(&FilterCounters::initialized);
+    if (last_decision_ == UpdateDecision::source_anchored) increment_counter(&FilterCounters::anchored);
+    return publish_posterior(measurement, model);
+  };
 
-//**************************
-//----------
-// Datas
-//----------
-void AdaptiveOdomFilter::correction_imu_data(VectorXd imu, MatrixXd E_imu, double dt, double stamp){
-    PendingMeasurement measurement;
-    measurement.arrival_timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    measurement.kind = adaptive_odom_filter::MeasurementKind::imu;
-    measurement.stamp = stamp;
-    measurement.source_dt = dt;
-    measurement.measurement = std::move(imu);
-    measurement.covariance = std::move(E_imu);
+  if (measurement.source == SourceKind::wheel && wheelInfiniteR) {
+    // Infinite-R is an auditable observational no-op.  It must occur before
+    // source history, prediction, event time, recovery, or publication state.
+    write_diagnostic_event(
+      measurement, "infinite_wheel_bypassed_observationally_noop", 0.0, measurement.source_dt,
+      "infinite_wheel_bypass");
+    increment_counter(&FilterCounters::processed);
+    increment_counter(&FilterCounters::no_op_bypassed);
+    StateSnapshot current;
+    get_state_snapshot(current);
+    return current;
+  }
 
-    enqueue_measurement(std::move(measurement));
-}
-
-void AdaptiveOdomFilter::correction_wheel_data(VectorXd wheel_odom, MatrixXd E_wheel, double dt, double omegaz_imu, double stamp){
-    PendingMeasurement measurement;
-    measurement.arrival_timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    measurement.kind = adaptive_odom_filter::MeasurementKind::wheel;
-    measurement.stamp = stamp;
-    measurement.source_dt = dt;
-    measurement.measurement = std::move(wheel_odom);
-    measurement.covariance = std::move(E_wheel);
-    measurement.omegaz_imu = omegaz_imu;
-
-    enqueue_measurement(std::move(measurement));
-}
-
-void AdaptiveOdomFilter::correction_lidar_data(VectorXd lidar_odom, MatrixXd E_lidar, double dt, double corner, double surf, bool covariance_is_twist, double stamp){
-    PendingMeasurement measurement;
-    measurement.arrival_timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    measurement.kind = adaptive_odom_filter::MeasurementKind::lidar;
-    measurement.stamp = stamp;
-    measurement.source_dt = dt;
-    measurement.measurement = std::move(lidar_odom);
-    measurement.corner = corner;
-    measurement.surf = surf;
-    measurement.covariance_is_twist = covariance_is_twist && lidar_type_func == 2;
-
-    measurement.covariance = lidar_type_func == 2
-        ? lidarG * std::move(E_lidar)
-        : adaptive_covariance(corner, surf);
-    enqueue_measurement(std::move(measurement));
-}
-
-void AdaptiveOdomFilter::correction_visual_data(VectorXd visual_odom, MatrixXd E_visual, double dt, double averageIntensity, double stamp){
-    PendingMeasurement measurement;
-    measurement.arrival_timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    measurement.kind = adaptive_odom_filter::MeasurementKind::visual;
-    measurement.stamp = stamp;
-    measurement.source_dt = dt;
-    measurement.measurement = std::move(visual_odom);
-    measurement.covariance = visual_type_func == 2
-        ? std::move(E_visual)
-        : adaptive_visual_covariance(averageIntensity);
-    measurement.average_intensity = averageIntensity;
-
-    enqueue_measurement(std::move(measurement));
-}
-
-//------------------
-// filter control - verfica aqui
-// -----------------
-void AdaptiveOdomFilter::get_state(VectorXd &X_state, MatrixXd &E_state) {
-    char unused_model = '\0';
-    (void)get_state(X_state, E_state, unused_model);
-}
-
-void AdaptiveOdomFilter::get_state_snapshot(StateSnapshot &snapshot) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    snapshot.state = _V;
-    snapshot.covariance = _PV;
-    snapshot.timestamp = _lastUpdateStamp;
-    snapshot.sequence = _stateSequence;
-    snapshot.update_model = _lastUpdateModel;
-}
-
-double AdaptiveOdomFilter::get_last_update_stamp() {
-    std::lock_guard<std::mutex> lock(_mutex);
-    return _lastUpdateStamp;
-}
-
-uint64_t AdaptiveOdomFilter::get_state(VectorXd &X_state, MatrixXd &E_state, char &last_update_model) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    // get the last state updated
-    X_state = _V;
-    E_state = _PV;
-    last_update_model = _lastUpdateModel;
-    return _stateSequence;
-}
-
-void AdaptiveOdomFilter::set_initial_state(VectorXd X_state, MatrixXd E_state){
-    std::lock_guard<std::mutex> lock(_mutex);
-    // priori stare
-    _X = X_state;
-    _P = E_state;
-}
-
-void AdaptiveOdomFilter::start() {
-    _running = true;
-    _thread = std::thread(&AdaptiveOdomFilter::run, this);
-}
-
-void AdaptiveOdomFilter::stop() {
-    _running = false;
-    if (_thread.joinable()) {
-        _thread.join();
+  if (measurement.source == SourceKind::imu && !enableImuAttitudeUpdate) {
+    if (enableImuGyroIndicator && measurement.measurement.size() > 5 && std::isfinite(measurement.measurement(5))) {
+      imu_gyro_history_.add(measurement.timestamp_ns, measurement.measurement(5), measurement.source_sequence.value_or(0));
     }
+    write_diagnostic_event(measurement, "indicator_only", 0.0, measurement.source_dt);
+    increment_counter(&FilterCounters::processed);
+    StateSnapshot current;
+    get_state_snapshot(current);
+    return current;
+  }
+
+  const int source_index = static_cast<int>(measurement.source);
+  if (have_source_stamp_[source_index] && measurement.timestamp_ns <= last_source_stamp_ns_[source_index]) {
+    UpdateResult result;
+    result.decision = UpdateDecision::rejected; result.reason = "duplicate_rejected";
+    result.posterior = x_; result.posterior_covariance = P_; result.state_valid = state_valid();
+    write_diagnostic_update(measurement, result, x_, P_, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), 0.0, measurement.source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    increment_counter(&FilterCounters::duplicate_rejected);
+    return account_and_publish(measurement.source == SourceKind::lidar ? 'l' : measurement.source == SourceKind::wheel ? 'w' : 'i');
+  }
+  have_source_stamp_[source_index] = true;
+  last_source_stamp_ns_[source_index] = measurement.timestamp_ns;
+
+  if (!have_lidar_pose_ && measurement.source == SourceKind::wheel) {
+    UpdateResult result;
+    result.decision = UpdateDecision::prediction_only; result.reason = "wheel_before_lidar_initialization";
+    result.posterior = x_; result.posterior_covariance = P_; result.state_valid = false;
+    write_diagnostic_update(measurement, result, x_, P_, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), 0.0, measurement.source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    return account_and_publish('w');
+  }
+  if (have_event_stamp_ && measurement.timestamp_ns < last_event_stamp_ns_) {
+    UpdateResult result;
+    result.decision = UpdateDecision::rejected; result.reason = "backwards_time_rejected";
+    result.posterior = x_; result.posterior_covariance = P_; result.state_valid = state_valid();
+    write_diagnostic_update(measurement, result, x_, P_, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), 0.0, measurement.source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "prediction_only";
+    increment_counter(&FilterCounters::stale_rejected);
+    return account_and_publish(measurement.source == SourceKind::lidar ? 'l' : measurement.source == SourceKind::wheel ? 'w' : 'i');
+  }
+
+  const double event_dt = have_event_stamp_ ? seconds_between(measurement.timestamp_ns, last_event_stamp_ns_) : 0.0;
+  std::string prediction_reason;
+  if (!prediction_stage(event_dt, prediction_reason)) {
+    UpdateResult result;
+    result.decision = UpdateDecision::failed; result.reason = prediction_reason;
+    result.posterior = x_; result.posterior_covariance = P_; result.state_valid = state_valid();
+    write_diagnostic_update(measurement, result, x_, P_, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, measurement.source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+    return account_and_publish(measurement.source == SourceKind::lidar ? 'l' : measurement.source == SourceKind::wheel ? 'w' : 'i');
+  }
+  last_event_stamp_ns_ = measurement.timestamp_ns;
+  have_event_stamp_ = true;
+
+  const bool disabled = (measurement.source == SourceKind::wheel && !enableWheel) ||
+                        (measurement.source == SourceKind::lidar && !enableLidar) ||
+                        (measurement.source == SourceKind::visual && !enableVisual);
+  bool updated = false;
+  if (disabled) {
+    UpdateResult result;
+    result.decision = UpdateDecision::invalid; result.reason = "disabled_source";
+    result.posterior = x_; result.posterior_covariance = P_; result.state_valid = state_valid();
+    write_diagnostic_update(measurement, result, x_, P_, Eigen::VectorXd(), Eigen::VectorXd(), Eigen::MatrixXd(), event_dt, measurement.source_dt);
+    last_decision_ = result.decision; last_reason_ = result.reason; last_classification_ = "invalid";
+  } else if (measurement.source == SourceKind::wheel) {
+    updated = wheel_update(measurement, event_dt, measurement.source_dt);
+  } else if (measurement.source == SourceKind::lidar) {
+    updated = direct_pose_update(measurement, event_dt, measurement.source_dt);
+  } else if (measurement.source == SourceKind::imu) {
+    updated = attitude_update(measurement, event_dt, measurement.source_dt);
+  } else {
+    last_decision_ = UpdateDecision::invalid; last_reason_ = "visual_disabled_in_v2"; last_classification_ = "invalid";
+  }
+  (void)updated;
+  return account_and_publish(measurement.source == SourceKind::lidar ? 'l' : measurement.source == SourceKind::wheel ? 'w' : 'i');
+}
+
+
+void AdaptiveOdomFilter::run()
+{
+  while (running_.load()) {
+    PendingMeasurement measurement;
+    bool have_measurement = false;
+    {
+      std::unique_lock<std::mutex> lock(ingress_mutex_);
+      ingress_cv_.wait_for(lock, std::chrono::milliseconds(5), [this] {
+        return !running_.load() || !pending_measurements_.empty();
+      });
+      if (!running_.load()) break;
+      if (!pending_measurements_.empty()) {
+        measurement = std::move(pending_measurements_.front());
+        pending_measurements_.erase(pending_measurements_.begin());
+        have_measurement = true;
+      }
+    }
+    if (have_measurement) process_measurement(measurement, true);
+  }
+}
+
+void AdaptiveOdomFilter::configure_diagnostics(bool enabled, const std::string &path, const std::string &hash, const std::string &effective_config)
+{
+  std::lock_guard<std::mutex> lock(diagnostic_mutex_);
+  if (diagnostic_stream_.is_open()) diagnostic_stream_.close();
+  diagnostics_enabled_ = enabled && !path.empty();
+  diagnostics_path_ = path;
+  diagnostics_configuration_hash_ = hash;
+  if (!diagnostics_enabled_) return;
+  if (std::filesystem::exists(path)) {
+    throw std::runtime_error("refusing to overwrite existing diagnostic artifact: " + path);
+  }
+  diagnostic_stream_.open(path, std::ios::out);
+  if (!diagnostic_stream_.is_open()) {
+    diagnostics_enabled_ = false;
+    lifecycle_.store(LifecycleState::failed);
+    execution_.store(ExecutionState::failed);
+    throw std::runtime_error("cannot open diagnostics path: " + path);
+  }
+  if (!effective_config.empty()) { std::ostringstream record; record << "{\"schema_version\":\"v2.4\",\"record_type\":\"effective_configuration\",\"configuration_sha256\":\"" << hash << "\",\"configuration_text_hex\":\"" << hex_encode(effective_config) << "\"}"; diagnostic_stream_ << record.str() << '\n'; diagnostic_stream_.flush(); }
+}
+
+AdaptiveOdomFilter::CanonicalResult AdaptiveOdomFilter::process(const CanonicalEvent &event)
+{
+  PendingMeasurement measurement;
+  static_cast<CanonicalEvent &>(measurement) = event;
+  measurement.assigned_event_sequence = event.event_sequence.value_or(next_event_sequence_++);
+  measurement.event_sequence = measurement.assigned_event_sequence;
+  if (event.event_sequence && *event.event_sequence >= next_event_sequence_) next_event_sequence_ = *event.event_sequence + 1;
+  if (measurement.adapter_sequence == 0) measurement.adapter_sequence = ++next_adapter_sequence_;
+  const std::uint64_t before = counters().state_result_emitted;
+  const StateSnapshot snapshot = process_measurement(measurement, false);
+  const std::uint64_t after = counters().state_result_emitted;
+  return {snapshot, measurement.assigned_event_sequence, after > before};
+}
+
+void AdaptiveOdomFilter::record_adapter_rejection(
+  SourceKind source, std::optional<StampNs> timestamp_ns, const std::string &reason,
+  std::optional<std::uint64_t> source_sequence, const std::string &producer_id, std::optional<RawStampFields> original_stamp)
+{
+  PendingMeasurement measurement;
+  measurement.source = source;
+  measurement.timestamp_ns = timestamp_ns.value_or(0);
+  measurement.source_sequence = source_sequence;
+  measurement.producer_id = producer_id;
+  measurement.original_stamp = original_stamp;
+  {
+    std::lock_guard<std::mutex> lock(ingress_mutex_);
+    measurement.assigned_event_sequence = next_event_sequence_++;
+    measurement.adapter_sequence = ++next_adapter_sequence_;
+  }
+  increment_counter(&FilterCounters::adapter_received);
+  increment_counter(&FilterCounters::received);
+  increment_counter(&FilterCounters::adapter_rejected);
+  write_diagnostic_event(measurement, reason.c_str(), 0.0, 0.0, "adapter_rejection");  write_canonical_input_event(measurement, "canonical_input_rejection");
+}
+
+void AdaptiveOdomFilter::mark_publish_result(bool success)
+{
+  if (success) {
+    increment_counter(&FilterCounters::publish_succeeded);
+    increment_counter(&FilterCounters::snapshots_published);
+  } else {
+    increment_counter(&FilterCounters::publish_failed);
+  }
+}
+
+void AdaptiveOdomFilter::finish_channel(SourceKind source)
+{
+  {
+    std::lock_guard<std::mutex> lock(ingress_mutex_);
+    if (!merger_configured_) configure_event_merger_locked();
+    event_merger_.finish_channel(source);
+    move_released_measurements_locked();
+  }
+  ingress_cv_.notify_all();
+}
+
+FinishSummary AdaptiveOdomFilter::finish_stream()
+{
+  std::lock_guard<std::mutex> finish_lock(finish_mutex_);
+  if (!finish_requested_.exchange(true)) {
+    {
+      std::lock_guard<std::mutex> ingress_lock(ingress_mutex_);
+      accepting_.store(false);
+      execution_.store(ExecutionState::finishing);
+      if (!merger_configured_) configure_event_merger_locked();
+      for (CanonicalEvent event : event_merger_.finish_all()) {
+        PendingMeasurement measurement;
+        static_cast<CanonicalEvent &>(measurement) = std::move(event);
+        measurement.assigned_event_sequence = measurement.event_sequence.value_or(0);
+        write_canonical_input_event(measurement, "canonical_engine_input_event");
+        pending_measurements_.push_back(std::move(measurement));
+      }
+      running_.store(false);
+    }
+    ingress_cv_.notify_all();
+    if (worker_.joinable()) worker_.join();
     flush_pending_measurements();
-    std::lock_guard<std::mutex> lock(_mutex);
-    if (_diagnosticStream.is_open()) {
-        _diagnosticStream.flush();
-        _diagnosticStream.close();
-    }
+    if (lifecycle_.load() != LifecycleState::failed) lifecycle_.store(LifecycleState::finished);
+    if (execution_.load() != ExecutionState::failed) execution_.store(ExecutionState::finished);
+  }
+  const FilterCounters count = counters();
+  bool pending_empty = false;
+  {
+    std::lock_guard<std::mutex> lock(ingress_mutex_);
+    pending_empty = pending_measurements_.empty() && event_merger_.empty();
+  }
+  const bool complete = pending_empty && count.enqueued == count.processed && count.writer_overflow == 0 &&
+                        count.state_result_emitted == count.snapshots_produced;
+  return {complete, finish_requested_.load() ? "flush_complete" : "not_finished", count};
 }
+
+void AdaptiveOdomFilter::flush_pending_measurements()
+{
+  std::vector<PendingMeasurement> tail;
+  {
+    std::lock_guard<std::mutex> lock(ingress_mutex_);
+    std::stable_sort(pending_measurements_.begin(), pending_measurements_.end(), pending_less);
+    tail.swap(pending_measurements_);
+  }
+  for (const auto &measurement : tail) process_measurement(measurement, true);
+}
+
+FinishSummary AdaptiveOdomFilter::finalize_stream(const std::string &reason)
+{
+  finish_stream();
+  write_terminal_record(reason);
+  const FilterCounters count = counters();
+  return {count.writer_overflow == 0, reason, count};
+}
+void AdaptiveOdomFilter::start()
+{
+  bool expected = false;
+  if (running_.compare_exchange_strong(expected, true)) {
+    execution_.store(ExecutionState::accepting);
+    worker_ = std::thread(&AdaptiveOdomFilter::run, this);
+  }
+}
+
+void AdaptiveOdomFilter::stop()
+{
+  finalize_stream("stop");
+}
+
+void AdaptiveOdomFilter::get_state(Eigen::VectorXd &state, Eigen::MatrixXd &covariance)
+{
+  char model{};
+  get_state(state, covariance, model);
+}
+
+std::uint64_t AdaptiveOdomFilter::get_state(Eigen::VectorXd &state, Eigen::MatrixXd &covariance, char &model)
+{
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  state = expand_state(published_x_);
+  covariance = expand_covariance(published_P_);
+  model = last_decision_ == UpdateDecision::failed ? 'f' : 'u';
+  return next_snapshot_sequence_;
+}
+
+void AdaptiveOdomFilter::get_state_snapshot(StateSnapshot &snapshot)
+{
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  snapshot.native_state = published_x_;
+  snapshot.native_covariance = published_P_;
+  snapshot.state = expand_state(published_x_);
+  snapshot.covariance = expand_covariance(published_P_);
+  snapshot.timestamp_ns = last_update_stamp_ns_.load();
+  snapshot.timestamp = static_cast<double>(snapshot.timestamp_ns) * 1.0e-9;
+  snapshot.sequence = next_snapshot_sequence_;
+  snapshot.decision = last_decision_;
+  snapshot.reason = last_reason_;
+  snapshot.classification = last_classification_;
+  snapshot.lifecycle = lifecycle_.load();
+  snapshot.state_valid = state_valid();
+}
+
+bool AdaptiveOdomFilter::pop_state_snapshot(StateSnapshot &snapshot)
+{
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  if (ready_snapshots_.empty()) return false;
+  snapshot = std::move(ready_snapshots_.front());
+  ready_snapshots_.pop_front();
+  increment_counter(&FilterCounters::result_drained);
+  return true;
+}
+
+StampNs AdaptiveOdomFilter::get_last_update_stamp_ns() const { return last_update_stamp_ns_.load(); }
+double AdaptiveOdomFilter::get_last_update_stamp() const { return static_cast<double>(get_last_update_stamp_ns()) * 1.0e-9; }
+
+void AdaptiveOdomFilter::set_initial_state(Eigen::VectorXd state, Eigen::MatrixXd covariance)
+{
+  const NativeState native = projected_to_native(state);
+  const NativeCovariance native_covariance = projected_covariance_to_native(covariance);
+  if (!native.allFinite() || !valid_native_covariance(native_covariance)) {
+    lifecycle_.store(LifecycleState::failed); execution_.store(ExecutionState::failed); return;
+  }
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  x_ = native; P_ = native_covariance; published_x_ = native; published_P_ = native_covariance;
+  have_lidar_pose_ = true; lifecycle_.store(LifecycleState::initialized);
+}
+
+LifecycleState AdaptiveOdomFilter::lifecycle() const { return lifecycle_.load(); }
+ExecutionState AdaptiveOdomFilter::execution_state() const { return execution_.load(); }
+bool AdaptiveOdomFilter::state_valid() const { return have_lidar_pose_ && lifecycle_.load() != LifecycleState::failed; }
+
+void AdaptiveOdomFilter::correction_imu_data(
+  Eigen::VectorXd measurement, Eigen::MatrixXd covariance, double dt, StampNs stamp_ns,
+  std::optional<std::uint64_t> source_sequence, const std::string &producer_id)
+{
+  PendingMeasurement event;
+  event.source = SourceKind::imu; event.timestamp_ns = stamp_ns; event.source_sequence = source_sequence;
+  event.producer_id = producer_id; event.measurement = std::move(measurement); event.covariance = std::move(covariance); event.source_dt = dt;
+  enqueue_measurement(std::move(event));
+}
+
+void AdaptiveOdomFilter::correction_wheel_data(
+  Eigen::VectorXd measurement, Eigen::MatrixXd covariance, double dt, double gyro_wz, StampNs stamp_ns,
+  std::optional<std::uint64_t> source_sequence, const std::string &covariance_reason, const std::string &producer_id)
+{
+  PendingMeasurement event;
+  event.source = SourceKind::wheel; event.timestamp_ns = stamp_ns; event.source_sequence = source_sequence;
+  event.producer_id = producer_id; event.measurement = std::move(measurement); event.covariance = std::move(covariance);
+  event.source_dt = dt; event.omegaz_imu = gyro_wz; event.covariance_reason = covariance_reason;
+  enqueue_measurement(std::move(event));
+}
+
+void AdaptiveOdomFilter::correction_lidar_data(
+  Eigen::VectorXd measurement, Eigen::MatrixXd covariance, double dt, double corner, double surf, bool covariance_is_twist,
+  StampNs stamp_ns, CovarianceStatus covariance_status, const std::string &covariance_reason,
+  std::optional<std::uint64_t> source_sequence, const std::string &producer_id)
+{
+  PendingMeasurement event;
+  event.source = SourceKind::lidar; event.timestamp_ns = stamp_ns; event.source_sequence = source_sequence;
+  event.producer_id = producer_id; event.measurement = std::move(measurement); event.covariance = std::move(covariance);
+  event.source_dt = dt; event.corner = corner; event.surf = surf; event.covariance_is_twist = covariance_is_twist;
+  event.covariance_status = covariance_status; event.covariance_reason = covariance_reason;
+  enqueue_measurement(std::move(event));
+}
+
+void AdaptiveOdomFilter::correction_visual_data(
+  Eigen::VectorXd measurement, Eigen::MatrixXd covariance, double dt, StampNs stamp_ns,
+  std::optional<std::uint64_t> source_sequence, const std::string &producer_id)
+{
+  PendingMeasurement event;
+  event.source = SourceKind::visual; event.timestamp_ns = stamp_ns; event.source_sequence = source_sequence;
+  event.producer_id = producer_id; event.measurement = std::move(measurement); event.covariance = std::move(covariance); event.source_dt = dt;
+  enqueue_measurement(std::move(event));
+}
+
+}  // namespace adaptive_odom_filter

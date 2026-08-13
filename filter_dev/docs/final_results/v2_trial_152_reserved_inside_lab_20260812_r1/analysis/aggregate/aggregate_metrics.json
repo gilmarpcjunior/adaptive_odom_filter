@@ -1,0 +1,120 @@
+{
+  "bags": [
+    "110826_leminiskata_gt_01",
+    "110826_leminiskata_gt_02"
+  ],
+  "classification": "final_reserved_ground_truth",
+  "schema": "lars2026-v2-reserved-aggregate-v1",
+  "source_labels": {
+    "filter": "Filter Odom",
+    "lidar": "LiDAR Odom",
+    "wheel": "Wheel Odom"
+  },
+  "sources": {
+    "filter": {
+      "label": "Filter Odom",
+      "position_error_m": {
+        "count": 7676,
+        "max": 0.0822114428357,
+        "mean": 0.0396805105635281,
+        "median": 0.0405086070905,
+        "p95": 0.06702905262190001,
+        "p99": 0.075075680871475,
+        "rmse": 0.043985573848088384
+      },
+      "support_counts_by_bag": [
+        3822,
+        3854
+      ],
+      "yaw_error_abs_rad": {
+        "count": 7676,
+        "max": 0.0929625168658,
+        "mean": 0.01807076143528307,
+        "median": 0.0146482430555,
+        "p95": 0.051442532430775,
+        "p99": 0.05733943262710001,
+        "rmse": 0.024122845725415003
+      }
+    },
+    "lidar": {
+      "label": "LiDAR Odom",
+      "position_error_m": {
+        "count": 7676,
+        "max": 0.0801329742414,
+        "mean": 0.03909179229213745,
+        "median": 0.0399610766359,
+        "p95": 0.0662404967401,
+        "p99": 0.07363771823015,
+        "rmse": 0.0432077693641637
+      },
+      "support_counts_by_bag": [
+        3822,
+        3854
+      ],
+      "yaw_error_abs_rad": {
+        "count": 7676,
+        "max": 0.100120204773,
+        "mean": 0.003304493650260792,
+        "median": 0.00251712312458,
+        "p95": 0.0075144318083875,
+        "p99": 0.009282908920330001,
+        "rmse": 0.005759487822896752
+      }
+    },
+    "wheel": {
+      "label": "Wheel Odom",
+      "position_error_m": {
+        "count": 7676,
+        "max": 0.881849713233,
+        "mean": 0.3543113202339813,
+        "median": 0.3509702128935,
+        "p95": 0.7961441594465001,
+        "p99": 0.8691992226775,
+        "rmse": 0.44573153671562254
+      },
+      "support_counts_by_bag": [
+        3822,
+        3854
+      ],
+      "yaw_error_abs_rad": {
+        "count": 7676,
+        "max": 0.202707311624,
+        "mean": 0.05725489677806618,
+        "median": 0.0469342207291,
+        "p95": 0.1611068238925,
+        "p99": 0.18789486891175,
+        "rmse": 0.0774075612248577
+      }
+    }
+  },
+  "support": {
+    "intersection_policy": "all_four_streams_inclusive_fixed_grid",
+    "mean_gt_coverage_fraction_by_duration": 0.9433185485590441,
+    "per_sequence": [
+      {
+        "duration_s": 191.04999995231628,
+        "end_stamp": 1786483039.8,
+        "gt_coverage_fraction_by_duration": 0.9367588493061835,
+        "gt_path_length_m": 32.9597955421096,
+        "rate_hz": 20.0,
+        "sequence": "110826_leminiskata_gt_01",
+        "start_stamp": 1786482848.75,
+        "valid_count": 3822
+      },
+      {
+        "duration_s": 192.64999985694885,
+        "end_stamp": 1786484202.1,
+        "gt_coverage_fraction_by_duration": 0.9498782478119046,
+        "gt_path_length_m": 32.78070217834566,
+        "rate_hz": 20.0,
+        "sequence": "110826_leminiskata_gt_02",
+        "start_stamp": 1786484009.45,
+        "valid_count": 3854
+      }
+    ],
+    "rate_hz": 20.0,
+    "sum_duration_s": 383.69999980926514,
+    "sum_gt_path_length_m": 65.74049772045527,
+    "total_valid_samples": 7676
+  }
+}

@@ -1,0 +1,731 @@
+{
+  "alignment": {
+    "policy": "single_shared_initial_se2",
+    "reference": "canonical_fixed_grid_odometry_origin_at_first_common_support",
+    "scale": 1.0,
+    "source_specific_alignment": false,
+    "translation_x_m": 0.021505002827455908,
+    "translation_y_m": 0.036769005191807896,
+    "yaw_rad": 0.015351568946994564
+  },
+  "bag_name": "110826_leminiskata_gt_02",
+  "classification": "final_reserved_ground_truth",
+  "development_only": false,
+  "rpe_intervals": {
+    "distance_m": [
+      1.0,
+      5.0
+    ],
+    "time_s": [
+      1.0,
+      5.0
+    ]
+  },
+  "schema": "lars2026-v2-reserved-common-support-v1",
+  "sources": {
+    "filter": {
+      "absolute_yaw_error_rad": {
+        "count": 3854,
+        "max": 0.09296251686579149,
+        "mean": 0.01640316821078723,
+        "median": 0.01340316272821962,
+        "p68": 0.023233344158687642,
+        "p95": 0.04712494443132938,
+        "p99": 0.052770373971334675,
+        "rmse": 0.022069545091403332
+      },
+      "alignment": {
+        "policy": "single_shared_initial_se2",
+        "reference": "canonical_fixed_grid_odometry_origin_at_first_common_support",
+        "scale": 1.0,
+        "source_specific_alignment": false,
+        "translation_x_m": 0.021505002827455908,
+        "translation_y_m": 0.036769005191807896,
+        "yaw_rad": 0.015351568946994564
+      },
+      "covariance": {
+        "availability_fraction": 0.0,
+        "chi_square_coverage": null,
+        "diag_x_variance_m2": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "diag_y_variance_m2": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "diag_yaw_variance_rad2": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "finite_planar_diagonal_count": 3854,
+        "message_count": 3854,
+        "nees_3d": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "nees_valid_count": 0,
+        "nees_valid_fraction": 0.0,
+        "positive_planar_diagonal_count": 0
+      },
+      "covariance_diagnostics": {
+        "accounting": {
+          "adapter_accepted": 4945,
+          "adapter_received": 4945,
+          "adapter_rejected": 0,
+          "anchored": 0,
+          "duplicate_rejected": 0,
+          "enqueued": 4945,
+          "failed": 0,
+          "initialized": 1,
+          "invalid": 1,
+          "merger_late_rejected": 0,
+          "merger_pressure_rejected": 0,
+          "no_op_bypassed": 0,
+          "processed": 4945,
+          "publish_failed": 0,
+          "publish_succeeded": 4945,
+          "quarantined": 0,
+          "received": 4945,
+          "recovered": 1578,
+          "rejected": 191,
+          "result_drained": 4945,
+          "snapshots_produced": 4945,
+          "snapshots_published": 4945,
+          "stale_rejected": 0,
+          "state_result_emitted": 4945,
+          "terminally_rejected": 0,
+          "update_accepted": 4710,
+          "update_attempted": 4945,
+          "update_rejected": 192,
+          "validated": 4945,
+          "writer_backlog": 0,
+          "writer_overflow": 0
+        },
+        "decision_counts": {
+          "initialized": 1,
+          "invalid": 1,
+          "prediction_only": 43,
+          "processed": 3131,
+          "recovered": 1578,
+          "rejected": 191
+        },
+        "event_counts": {
+          "canonical_engine_input_event": 4945,
+          "canonical_input_event": 4945,
+          "effective_configuration": 1,
+          "ekf_update": 4944,
+          "initialization": 1,
+          "state_result": 4945,
+          "terminal": 1
+        },
+        "failures": {
+          "nonfinite_or_wrong_shape": 0,
+          "publish_failed": 0,
+          "terminal_failed": 0
+        },
+        "finite_native_covariance": {
+          "count": 4945,
+          "fraction": 1.0,
+          "nonfinite_or_wrong_shape": 0,
+          "total_state_results": 4945
+        },
+        "native_covariance_min_eigenvalue": {
+          "count": 4945,
+          "max": 0.1,
+          "mean": 0.0008898130377086657,
+          "median": 2.39948462042734e-08,
+          "p95": 5.7128435382472854e-08,
+          "p99": 7.325714929976132e-08
+        },
+        "native_covariance_symmetry_error": {
+          "count": 4945,
+          "max": 3.006966962752766e-20,
+          "mean": 8.190274940905916e-23,
+          "median": 0.0,
+          "p95": 3.308722450212111e-24,
+          "p99": 8.470329472543003e-22
+        },
+        "native_covariance_trace": {
+          "count": 4945,
+          "max": 2.0000004822745674,
+          "mean": 0.008028981185630597,
+          "median": 0.0023657223728779575,
+          "p95": 0.006098640616032502,
+          "p99": 0.007096616237990259
+        },
+        "psd_native_covariance": {
+          "count": 4945,
+          "fraction": 1.0,
+          "total_state_results": 4945
+        },
+        "schema": "lars2026-v2-filter-covariance-diagnostics-v1",
+        "source_decision_counts": {
+          "lidar:initialized": 1,
+          "lidar:invalid": 1,
+          "lidar:processed": 157,
+          "lidar:recovered": 1578,
+          "lidar:rejected": 191,
+          "wheel:prediction_only": 43,
+          "wheel:processed": 2974
+        },
+        "terminal_complete": true,
+        "trace": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/runs/reserved/110826_leminiskata_gt_02/diagnostics.jsonl",
+        "trace_record_count": 19782
+      },
+      "duration_s": 192.64999985694885,
+      "final_absolute_yaw_error_rad": 0.028358130214886756,
+      "final_position_error_m": 0.03684284834196474,
+      "gt_path_length_m": 32.78070217834566,
+      "kind": "regenerated_v2_filter",
+      "label": "Filter Odom",
+      "position_error_m": {
+        "count": 3854,
+        "max": 0.08221144283568653,
+        "mean": 0.04224074802351686,
+        "median": 0.04180437650959354,
+        "p68": 0.05433633758821761,
+        "p95": 0.0717951351318438,
+        "p99": 0.07661787115646441,
+        "rmse": 0.046095180954735214
+      },
+      "provenance": {
+        "child_frame_ids": [
+          "body"
+        ],
+        "covariance_field": "pose.covariance",
+        "frame_ids": [
+          "chassis_init"
+        ],
+        "message_type": "nav_msgs/msg/Odometry",
+        "native_end_stamp": 1786484202.1001906,
+        "native_message_count": 4945,
+        "native_start_stamp": 1786484005.8,
+        "timestamp_source": "message.header.stamp",
+        "topic": "/filter_odom"
+      },
+      "rpe": {
+        "distance_1m": {
+          "absolute_yaw_rad": {
+            "count": 3765,
+            "max": 0.13874777855521048,
+            "mean": 0.018030758945892855,
+            "median": 0.015514295152852853,
+            "p68": 0.022477605578353276,
+            "p95": 0.044522329266423986,
+            "p99": 0.06091173228451863,
+            "rmse": 0.02323053562756941
+          },
+          "translation_m": {
+            "count": 3765,
+            "max": 0.08872785728738321,
+            "mean": 0.03434411012594449,
+            "median": 0.03366857669649823,
+            "p68": 0.037864772308402135,
+            "p95": 0.05545137033139045,
+            "p99": 0.06664256649025693,
+            "rmse": 0.03652190124480531
+          }
+        },
+        "distance_5m": {
+          "absolute_yaw_rad": {
+            "count": 3391,
+            "max": 0.08838618662981368,
+            "mean": 0.03021614680982534,
+            "median": 0.027810447804256455,
+            "p68": 0.04171760818546871,
+            "p95": 0.06918223808446688,
+            "p99": 0.08100680460702607,
+            "rmse": 0.037390450352688176
+          },
+          "translation_m": {
+            "count": 3391,
+            "max": 0.2739430990654771,
+            "mean": 0.039532746538157186,
+            "median": 0.02725815237236012,
+            "p68": 0.042166979092181575,
+            "p95": 0.10887093585864288,
+            "p99": 0.13959475274044297,
+            "rmse": 0.05243022525307589
+          }
+        },
+        "time_1s": {
+          "absolute_yaw_rad": {
+            "count": 3834,
+            "max": 0.12339146992167427,
+            "mean": 0.008445904276391905,
+            "median": 0.002130543464702761,
+            "p68": 0.0043710815141086105,
+            "p95": 0.040781572071764846,
+            "p99": 0.05352895762154798,
+            "rmse": 0.01633635453263059
+          },
+          "translation_m": {
+            "count": 3834,
+            "max": 0.032524211088656906,
+            "mean": 0.007731990531658337,
+            "median": 0.007226574810045171,
+            "p68": 0.009800579775339806,
+            "p95": 0.016073629374245706,
+            "p99": 0.02150677378431313,
+            "rmse": 0.009125097749313915
+          }
+        },
+        "time_5s": {
+          "absolute_yaw_rad": {
+            "count": 3754,
+            "max": 0.14218329776342653,
+            "mean": 0.014187598127633889,
+            "median": 0.004846060457027734,
+            "p68": 0.01852241586991493,
+            "p95": 0.04785953319532554,
+            "p99": 0.06976874407294929,
+            "rmse": 0.022400036895980562
+          },
+          "translation_m": {
+            "count": 3754,
+            "max": 0.09160799108914512,
+            "mean": 0.029706049900931463,
+            "median": 0.02956843159200822,
+            "p68": 0.03828586551657687,
+            "p95": 0.05779892047946546,
+            "p99": 0.06615570880955812,
+            "rmse": 0.03445817849628329
+          }
+        }
+      },
+      "valid_count": 3854
+    },
+    "lidar": {
+      "absolute_yaw_error_rad": {
+        "count": 3854,
+        "max": 0.10012020477311667,
+        "mean": 0.0022912006444753704,
+        "median": 0.0014985228899679903,
+        "p68": 0.0022898995431057047,
+        "p95": 0.0043070327263296845,
+        "p99": 0.011027901221894058,
+        "rmse": 0.0064555902710272325
+      },
+      "alignment": {
+        "policy": "single_shared_initial_se2",
+        "reference": "canonical_fixed_grid_odometry_origin_at_first_common_support",
+        "scale": 1.0,
+        "source_specific_alignment": false,
+        "translation_x_m": 0.021505002827455908,
+        "translation_y_m": 0.036769005191807896,
+        "yaw_rad": 0.015351568946994564
+      },
+      "covariance": {
+        "availability_fraction": 1.0,
+        "chi_square_coverage": {
+          "p68": {
+            "empirical_fraction": 0.0,
+            "threshold": 3.505882355768179
+          },
+          "p95": {
+            "empirical_fraction": 0.0,
+            "threshold": 7.814727903251179
+          },
+          "p99": {
+            "empirical_fraction": 0.0005189413596263622,
+            "threshold": 11.344866730144373
+          }
+        },
+        "diag_x_variance_m2": {
+          "count": 3854,
+          "max": 8.770678814896003e-07,
+          "mean": 4.772109538458589e-07,
+          "median": 5.0852901146908e-07,
+          "p68": 5.582638746156558e-07,
+          "p95": 7.432038219487104e-07,
+          "p99": 8.10834209736901e-07,
+          "rmse": 5.027475314659409e-07
+        },
+        "diag_y_variance_m2": {
+          "count": 3854,
+          "max": 8.894740604841158e-07,
+          "mean": 3.801203672808188e-07,
+          "median": 3.5075283118923636e-07,
+          "p68": 5.018285802864109e-07,
+          "p95": 7.145429982319663e-07,
+          "p99": 7.885260948197973e-07,
+          "rmse": 4.244293459356573e-07
+        },
+        "diag_yaw_variance_rad2": {
+          "count": 3854,
+          "max": 4.23210345132125e-06,
+          "mean": 2.360539753521076e-06,
+          "median": 2.117313746724222e-06,
+          "p68": 2.3451981065491854e-06,
+          "p95": 3.7012882275398986e-06,
+          "p99": 3.98443633573717e-06,
+          "rmse": 2.4321308691552777e-06
+        },
+        "finite_planar_diagonal_count": 3854,
+        "message_count": 3854,
+        "nees_3d": {
+          "count": 3854,
+          "max": 37220.058716439045,
+          "mean": 7083.910192818191,
+          "median": 5302.564951797085,
+          "p68": 7005.389232145648,
+          "p95": 21573.05997339502,
+          "p99": 27739.543700854483,
+          "rmse": 9335.323149881684
+        },
+        "nees_valid_count": 3854,
+        "nees_valid_fraction": 1.0,
+        "positive_planar_diagonal_count": 3854
+      },
+      "duration_s": 192.64999985694885,
+      "final_absolute_yaw_error_rad": 0.003624894988011107,
+      "final_position_error_m": 0.03497922003386514,
+      "gt_path_length_m": 32.78070217834566,
+      "kind": "recorded_fast_lio2",
+      "label": "LiDAR Odom",
+      "position_error_m": {
+        "count": 3854,
+        "max": 0.08013297424143262,
+        "mean": 0.04166888931954933,
+        "median": 0.04067870102355174,
+        "p68": 0.05226312632851186,
+        "p95": 0.07097396827476914,
+        "p99": 0.07488982621426452,
+        "rmse": 0.045355061297119956
+      },
+      "provenance": {
+        "child_frame_ids": [
+          "body"
+        ],
+        "covariance_field": "pose.covariance",
+        "frame_ids": [
+          "camera_init"
+        ],
+        "message_type": "nav_msgs/msg/Odometry",
+        "native_end_stamp": 1786484202.1001906,
+        "native_message_count": 1928,
+        "native_start_stamp": 1786484009.400321,
+        "timestamp_source": "message.header.stamp",
+        "topic": "/Odometry"
+      },
+      "rpe": {
+        "distance_1m": {
+          "absolute_yaw_rad": {
+            "count": 3765,
+            "max": 0.10239061018803364,
+            "mean": 0.0029659429247582826,
+            "median": 0.0016339216086822539,
+            "p68": 0.002431520707379846,
+            "p95": 0.005867379159585883,
+            "p99": 0.03500570780534833,
+            "rmse": 0.008739226203324261
+          },
+          "translation_m": {
+            "count": 3765,
+            "max": 0.09598382969266664,
+            "mean": 0.027678357577137526,
+            "median": 0.02775847483535833,
+            "p68": 0.03159051007109281,
+            "p95": 0.040171116785408,
+            "p99": 0.0423555978426794,
+            "rmse": 0.029223485452714266
+          }
+        },
+        "distance_5m": {
+          "absolute_yaw_rad": {
+            "count": 3391,
+            "max": 0.10438621522475255,
+            "mean": 0.002894335419986418,
+            "median": 0.0012876994191737268,
+            "p68": 0.002130662546516505,
+            "p95": 0.004961621410826567,
+            "p99": 0.0373235267925661,
+            "rmse": 0.009934259277610723
+          },
+          "translation_m": {
+            "count": 3391,
+            "max": 0.27598972239592445,
+            "mean": 0.028506852235607553,
+            "median": 0.024851537899875074,
+            "p68": 0.03134317967782442,
+            "p95": 0.060998427897244835,
+            "p99": 0.0920453844009874,
+            "rmse": 0.037383034115067756
+          }
+        },
+        "time_1s": {
+          "absolute_yaw_rad": {
+            "count": 3834,
+            "max": 0.10137056371231434,
+            "mean": 0.001937940479423698,
+            "median": 0.0008362539307456007,
+            "p68": 0.0013551355880907323,
+            "p95": 0.0037228381381750665,
+            "p99": 0.03331594375634146,
+            "rmse": 0.007467188953556517
+          },
+          "translation_m": {
+            "count": 3834,
+            "max": 0.018290875334340987,
+            "mean": 0.005684720729742125,
+            "median": 0.005511866533230414,
+            "p68": 0.007245275500509881,
+            "p95": 0.011114598613330098,
+            "p99": 0.01320918079508708,
+            "rmse": 0.006509908537532887
+          }
+        },
+        "time_5s": {
+          "absolute_yaw_rad": {
+            "count": 3754,
+            "max": 0.10359085693783143,
+            "mean": 0.002646076260178446,
+            "median": 0.0012227690195154572,
+            "p68": 0.002034289966834617,
+            "p95": 0.004774120592848385,
+            "p99": 0.03671307769073471,
+            "rmse": 0.00916369218311643
+          },
+          "translation_m": {
+            "count": 3754,
+            "max": 0.09825615801445829,
+            "mean": 0.022215856880544196,
+            "median": 0.025168338928989342,
+            "p68": 0.028554314333363744,
+            "p95": 0.03735475446205292,
+            "p99": 0.04126020464187571,
+            "rmse": 0.025094814375080772
+          }
+        }
+      },
+      "valid_count": 3854
+    },
+    "wheel": {
+      "absolute_yaw_error_rad": {
+        "count": 3854,
+        "max": 0.2017105142254625,
+        "mean": 0.05693181085162405,
+        "median": 0.04471433125321367,
+        "p68": 0.0806717930733695,
+        "p95": 0.16512168611586525,
+        "p99": 0.1761321128691752,
+        "rmse": 0.07714107700595751
+      },
+      "alignment": {
+        "policy": "single_shared_initial_se2",
+        "reference": "canonical_fixed_grid_odometry_origin_at_first_common_support",
+        "scale": 1.0,
+        "source_specific_alignment": false,
+        "translation_x_m": 0.021505002827455908,
+        "translation_y_m": 0.036769005191807896,
+        "yaw_rad": 0.015351568946994564
+      },
+      "covariance": {
+        "availability_fraction": 0.0,
+        "chi_square_coverage": null,
+        "diag_x_variance_m2": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "diag_y_variance_m2": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "diag_yaw_variance_rad2": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "finite_planar_diagonal_count": 3854,
+        "message_count": 3854,
+        "nees_3d": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "p68": null,
+          "p95": null,
+          "p99": null,
+          "rmse": null
+        },
+        "nees_valid_count": 0,
+        "nees_valid_fraction": 0.0,
+        "positive_planar_diagonal_count": 0
+      },
+      "duration_s": 192.64999985694885,
+      "final_absolute_yaw_error_rad": 0.0649477698511376,
+      "final_position_error_m": 0.679235954639898,
+      "gt_path_length_m": 32.78070217834566,
+      "kind": "regenerated_fixed_grid_wheel",
+      "label": "Wheel Odom",
+      "position_error_m": {
+        "count": 3854,
+        "max": 0.8216343796298041,
+        "mean": 0.33290168764193423,
+        "median": 0.33235008036620883,
+        "p68": 0.49468464578345434,
+        "p95": 0.7590652452746014,
+        "p99": 0.8189360603815188,
+        "rmse": 0.41689268093469395
+      },
+      "provenance": {
+        "child_frame_ids": [
+          "wheel_odom"
+        ],
+        "covariance_field": "pose.covariance",
+        "frame_ids": [
+          "chassis_init"
+        ],
+        "message_type": "nav_msgs/msg/Odometry",
+        "native_end_stamp": 1786484202.1,
+        "native_message_count": 3017,
+        "native_start_stamp": 1786484005.8,
+        "timestamp_source": "message.header.stamp",
+        "topic": "/corrected_wheel/odom"
+      },
+      "rpe": {
+        "distance_1m": {
+          "absolute_yaw_rad": {
+            "count": 3765,
+            "max": 0.18487307141398324,
+            "mean": 0.03229695371882339,
+            "median": 0.03170981994522748,
+            "p68": 0.03812818926854217,
+            "p95": 0.08202266486388295,
+            "p99": 0.1028038487497895,
+            "rmse": 0.04082006401300939
+          },
+          "translation_m": {
+            "count": 3765,
+            "max": 0.11248029609062445,
+            "mean": 0.05358040374260325,
+            "median": 0.04675833990142961,
+            "p68": 0.06705274171775766,
+            "p95": 0.08365037517916801,
+            "p99": 0.09915638217565209,
+            "rmse": 0.05810518738152712
+          }
+        },
+        "distance_5m": {
+          "absolute_yaw_rad": {
+            "count": 3391,
+            "max": 0.32825052685760214,
+            "mean": 0.10762643790285271,
+            "median": 0.11003351963806507,
+            "p68": 0.12428575233034994,
+            "p95": 0.21054333421725868,
+            "p99": 0.2416135267668042,
+            "rmse": 0.12373747464929563
+          },
+          "translation_m": {
+            "count": 3391,
+            "max": 0.4800246330511157,
+            "mean": 0.20996573626377013,
+            "median": 0.18370258531835482,
+            "p68": 0.25315177757137125,
+            "p95": 0.3307703772692693,
+            "p99": 0.3586629174860767,
+            "rmse": 0.22305681341412847
+          }
+        },
+        "time_1s": {
+          "absolute_yaw_rad": {
+            "count": 3834,
+            "max": 0.1158222140469749,
+            "mean": 0.008876220629212549,
+            "median": 0.006708918417646537,
+            "p68": 0.009074940551444649,
+            "p95": 0.03247727241812804,
+            "p99": 0.06399416869424011,
+            "rmse": 0.015315823844982744
+          },
+          "translation_m": {
+            "count": 3834,
+            "max": 0.04307159061194409,
+            "mean": 0.008645007347456112,
+            "median": 0.00782888238448387,
+            "p68": 0.01089535779183673,
+            "p95": 0.020683749825329646,
+            "p99": 0.031103539455555374,
+            "rmse": 0.011134069688622858
+          }
+        },
+        "time_5s": {
+          "absolute_yaw_rad": {
+            "count": 3754,
+            "max": 0.18956689981111596,
+            "mean": 0.036015243355082875,
+            "median": 0.03466287885175401,
+            "p68": 0.04135292277517326,
+            "p95": 0.08849211569145803,
+            "p99": 0.11025907514737777,
+            "rmse": 0.045232102125245505
+          },
+          "translation_m": {
+            "count": 3754,
+            "max": 0.10230450504753077,
+            "mean": 0.040291953230942784,
+            "median": 0.041283520643488864,
+            "p68": 0.04942667500751966,
+            "p95": 0.08246993429455507,
+            "p99": 0.09781931331120801,
+            "rmse": 0.04730968061817361
+          }
+        }
+      },
+      "valid_count": 3854
+    }
+  },
+  "support": {
+    "duration_s": 192.64999985694885,
+    "end_stamp": 1786484202.1,
+    "gt_coverage_fraction_by_duration": 0.9498782478119046,
+    "gt_path_length_m": 32.78070217834566,
+    "intersection_policy": "all_four_streams_inclusive_fixed_grid",
+    "rate_hz": 20.0,
+    "start_stamp": 1786484009.45,
+    "valid_count": 3854
+  }
+}

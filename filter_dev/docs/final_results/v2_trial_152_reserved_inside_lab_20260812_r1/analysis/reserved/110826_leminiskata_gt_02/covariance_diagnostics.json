@@ -1,0 +1,105 @@
+{
+  "accounting": {
+    "adapter_accepted": 4945,
+    "adapter_received": 4945,
+    "adapter_rejected": 0,
+    "anchored": 0,
+    "duplicate_rejected": 0,
+    "enqueued": 4945,
+    "failed": 0,
+    "initialized": 1,
+    "invalid": 1,
+    "merger_late_rejected": 0,
+    "merger_pressure_rejected": 0,
+    "no_op_bypassed": 0,
+    "processed": 4945,
+    "publish_failed": 0,
+    "publish_succeeded": 4945,
+    "quarantined": 0,
+    "received": 4945,
+    "recovered": 1578,
+    "rejected": 191,
+    "result_drained": 4945,
+    "snapshots_produced": 4945,
+    "snapshots_published": 4945,
+    "stale_rejected": 0,
+    "state_result_emitted": 4945,
+    "terminally_rejected": 0,
+    "update_accepted": 4710,
+    "update_attempted": 4945,
+    "update_rejected": 192,
+    "validated": 4945,
+    "writer_backlog": 0,
+    "writer_overflow": 0
+  },
+  "decision_counts": {
+    "initialized": 1,
+    "invalid": 1,
+    "prediction_only": 43,
+    "processed": 3131,
+    "recovered": 1578,
+    "rejected": 191
+  },
+  "event_counts": {
+    "canonical_engine_input_event": 4945,
+    "canonical_input_event": 4945,
+    "effective_configuration": 1,
+    "ekf_update": 4944,
+    "initialization": 1,
+    "state_result": 4945,
+    "terminal": 1
+  },
+  "failures": {
+    "nonfinite_or_wrong_shape": 0,
+    "publish_failed": 0,
+    "terminal_failed": 0
+  },
+  "finite_native_covariance": {
+    "count": 4945,
+    "fraction": 1.0,
+    "nonfinite_or_wrong_shape": 0,
+    "total_state_results": 4945
+  },
+  "native_covariance_min_eigenvalue": {
+    "count": 4945,
+    "max": 0.1,
+    "mean": 0.0008898130377086657,
+    "median": 2.39948462042734e-08,
+    "p95": 5.7128435382472854e-08,
+    "p99": 7.325714929976132e-08
+  },
+  "native_covariance_symmetry_error": {
+    "count": 4945,
+    "max": 3.006966962752766e-20,
+    "mean": 8.190274940905916e-23,
+    "median": 0.0,
+    "p95": 3.308722450212111e-24,
+    "p99": 8.470329472543003e-22
+  },
+  "native_covariance_trace": {
+    "count": 4945,
+    "max": 2.0000004822745674,
+    "mean": 0.008028981185630597,
+    "median": 0.0023657223728779575,
+    "p95": 0.006098640616032502,
+    "p99": 0.007096616237990259
+  },
+  "psd_native_covariance": {
+    "count": 4945,
+    "fraction": 1.0,
+    "total_state_results": 4945
+  },
+  "schema": "lars2026-v2-filter-covariance-diagnostics-v1",
+  "source_decision_counts": {
+    "lidar:initialized": 1,
+    "lidar:invalid": 1,
+    "lidar:processed": 157,
+    "lidar:recovered": 1578,
+    "lidar:rejected": 191,
+    "wheel:prediction_only": 43,
+    "wheel:processed": 2974
+  },
+  "terminal_complete": true,
+  "trace": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/runs/reserved/110826_leminiskata_gt_02/diagnostics.jsonl",
+  "trace_record_count": 19782
+}

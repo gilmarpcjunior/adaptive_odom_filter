@@ -1,0 +1,683 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{url}
+\usepackage{svg}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Adaptive LiDAR, IMU, and Wheel Odometry Fusion for Monte Carlo Localization of Nonholonomic Mobile Robots%
+\thanks{This paper received support from the Coordena\c{c}\~ao de Aperfei\c{c}oamento de Pessoal de N\'{i}vel Superior--Brasil (CAPES)--Finance Code 001, the Conselho Nacional de Desenvolvimento Cient\'{i}fico e Tecnol\'{o}gico (CNPq), the Funda\c{c}\~ao de Amparo \`a Pesquisa do Estado de Minas Gerais (FAPEMIG), the Instituto Tecnol\'{o}gico Vale (ITV), and the Universidade Federal de Minas Gerais (UFMG).}}
+
+\author{
+\IEEEauthorblockN{Gilmar Cruz J\'{u}nior}
+\IEEEauthorblockA{\textit{Graduate Program in Electrical Engineering} \\
+\textit{Universidade Federal de Minas Gerais}\\
+Belo Horizonte, Brazil \\
+gilmarpcjunior@ufmg.br}
+\and
+\IEEEauthorblockN{Diogo Prado}
+\IEEEauthorblockA{\textit{School of Engineering} \\
+\textit{Universidade Federal de Minas Gerais}\\
+Belo Horizonte, Brazil \\
+diogoccprado@ufmg.br}
+\and
+\IEEEauthorblockN{Thales Soares}
+\IEEEauthorblockA{\textit{Graduate Program in Electrical Engineering} \\
+\textit{Universidade Federal de Minas Gerais}\\
+Belo Horizonte, Brazil \\
+thalesasoares@ufmg.br}
+\and
+\IEEEauthorblockN{Gustavo Freitas}
+\IEEEauthorblockA{\textit{Graduate Program in Electrical Engineering} \\
+\textit{Universidade Federal de Minas Gerais}\\
+Belo Horizonte, Brazil \\
+gustavomfreitas@ufmg.br}
+}
+
+\maketitle
+
+\begin{abstract}
+Localization systems that use known maps depend on odometry to align sensor readings with the reference map. Odometry uncertainty and accumulated drift affect probabilistic estimators such as particle filters. This paper presents a sensor-fusion architecture that integrates LiDAR odometry, inertial data, and wheel odometry to supply motion estimates to Adaptive Monte Carlo Localization (AMCL). The method adjusts measurement covariances online to account for changes in sensor measurements and environmental conditions. The Extended Kalman Filter (EKF) also applies the Joseph covariance update to preserve covariance symmetry under these changes. The experimental setup uses EspeleoRob\^o and an OptiTrack motion-capture system to compare wheel odometry, FAST-LIO2, and the proposed fusion as motion inputs to AMCL. On two reserved motion-capture sequences the fused estimate reaches a position RMSE of 0.0440~m, within $1.8\%$ of FAST-LIO2 and a factor of 10.1 below wheel odometry, and a Bayesian search of 200 trials over the covariance model shows that the wheel yaw-rate channel must be deflated by five orders of magnitude on this skid-steering platform. In an outdoor sequence where FAST-LIO2 diverges, the fusion keeps the loop-closure error at $9.8\%$ of the travelled path against $67\%$ for LiDAR odometry alone, although this robustness does not transfer to the AMCL posterior on an independent map.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Odometry fusion, wheeled mobile robots, Extended Kalman Filter, FAST-LIO2, Adaptive Monte Carlo Localization, indoor localization.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+
+Autonomous mobile robots operate in environments without direct human intervention and support applications in industry, logistics, and inspection. Their autonomy depends on perception, decision, and action, which require continuous state estimation. Localization provides the pose estimate for trajectory planning and navigation control. Pose errors limit the robot's ability to navigate and interact with its surroundings.
+
+Localization in environments without Global Navigation Satellite System (GNSS) coverage combines proprioceptive measurements, such as wheel encoders and inertial measurement units (IMUs), with exteroceptive data from LiDARs or cameras. Odometry first estimates incremental motion, and observations of a known map then correct accumulated drift \cite{Li:21,Szrek:21,Quigley:09,Macenski:20}. Odometry inconsistencies propagate uncertainty to the pose estimator and affect its convergence. The motion estimate therefore influences the final localization error.
+
+Wheel odometry requires little computation and offers a high update rate. Wheel slip, tire--ground deformation, and kinematic-model errors, however, affect its estimates \cite{Siegwart:11,Li:21}. Skid-steering platforms experience these effects during turns because lateral slip forms part of the steering motion. LiDAR--inertial odometry methods such as FAST-LIO2 reduce drift through inertial propagation and scan-to-map correction. These methods require more computation and depend on the geometry observed by the LiDAR \cite{Xu:21,XuEtAl:22,Jiang:25}.
+
+The two odometry sources provide complementary information. Sensor fusion combines the encoder update rate, the IMU attitude estimate, and the geometric constraints from LiDAR odometry. It can also reduce local motion inconsistencies that broaden the localization-error distribution.
+
+This paper presents an adaptive sensor-fusion architecture based on an EKF between the motion estimators and the map-based localization module. The estimator integrates longitudinal velocity and yaw rate from wheel odometry, attitude from the IMU pipeline, and an indirect twist measurement from consecutive FAST-LIO2 poses. An online rule adjusts the wheel-odometry covariance from the difference between the wheel and IMU yaw rates. The correction step applies the Joseph formulation to preserve the covariance properties during this adjustment.
+
+The fused estimate supplies the motion input to AMCL, which tracks planar pose on a known occupancy map. The system converts the 3D LiDAR data into a two-dimensional scan for AMCL. The fusion layer therefore acts as an intermediate module that limits the effect of sensor inconsistencies on the particle-filter motion model. The paper evaluates whether lower local odometry errors reduce the AMCL localization-error distribution.
+
+Section~\ref{sec:odom} presents the odometry sources. Section~\ref{sec:ekf} describes the fusion filter. Section~\ref{sec:amcl} details the AMCL integration, and Section~\ref{sec:exp} presents the experimental setup. Section~\ref{sec:results} reports the accuracy, consistency, computational, and loop-closure results, and Section~\ref{sec:conclusion} concludes the paper.
+
+\section{Odometry Sources}
+\label{sec:odom}
+
+Odometry recursively estimates robot motion by integrating sensor increments over time. It supplies the motion estimate to the subsequent fusion and localization stages \cite{Thrun:05,Siegwart:11}. This paper uses wheel odometry and LiDAR--inertial odometry through FAST-LIO2.
+
+\subsection{Wheel Odometry}
+\label{subsec:wheel_odom}
+
+Wheel odometry estimates platform motion from the actuator angular velocities. A kinematic model converts these measurements into local linear and angular velocities. This paper adopts the skid-steering model in \cite{Dogru:21}. Let $v_r$ and $v_l$ denote the mean linear wheel velocities on the right and left sides. The model gives
+\begin{equation}
+\label{eq:kinematic_model}
+\begin{bmatrix}
+{}^{\mathcal{R}}v_{x}^{\mathrm{w}} \\
+{}^{\mathcal{R}}\omega_{z}^{\mathrm{w}}
+\end{bmatrix}
+=
+\begin{bmatrix}
+\frac{1}{2} & \frac{1}{2} \\
+\frac{b}{2(a^2+b^2)} & -\frac{b}{2(a^2+b^2)}
+\end{bmatrix}
+\begin{bmatrix}
+v_r \\
+v_l
+\end{bmatrix},
+\end{equation}
+where $a$ and $2b$ denote the longitudinal and lateral wheel spacing, respectively. The wheel radius $r$ converts encoder angular velocity through $v=r\omega$. The quantities ${}^{\mathcal{R}}v_{x}^{\mathrm{w}}$ and ${}^{\mathcal{R}}\omega_{z}^{\mathrm{w}}$ denote longitudinal velocity and yaw rate in the robot frame $\mathcal{R}$.
+
+The unicycle model projects these components into the map frame $\mathcal{M}$:
+\begin{equation}
+\label{eq:model_unicycle}
+\begin{bmatrix}
+{}^{\mathcal{M}}\dot{x}_k \\
+{}^{\mathcal{M}}\dot{y}_k \\
+{}^{\mathcal{M}}\dot{\theta}_k
+\end{bmatrix}
+=
+\begin{bmatrix}
+\cos({}^{\mathcal{M}}\theta_k) & 0 \\
+\sin({}^{\mathcal{M}}\theta_k) & 0 \\
+0 & 1
+\end{bmatrix}
+\begin{bmatrix}
+{}^{\mathcal{R}}v_{x}^{\mathrm{w}} \\
+{}^{\mathcal{R}}\omega_{z}^{\mathrm{w}}
+\end{bmatrix}.
+\end{equation}
+Temporal integration yields the robot pose. This calculation assumes rolling without slip, so lateral slip during skid-steering turns produces systematic error.
+
+\subsection{LiDAR--Inertial Odometry with FAST-LIO2}
+\label{subsec:fastlio2}
+
+This paper uses FAST-LIO2 to estimate motion in six degrees of freedom \cite{XuEtAl:22}. FAST-LIO2 registers laser scans and integrates IMU measurements. The IMU propagates the state at a high rate, and LiDAR points correct it through scan-to-map alignment.
+
+FAST-LIO2 maintains an incremental local map with an ikd-Tree and performs scan-to-map alignment with an iterated Kalman filter. The estimation cycle propagates the state with IMU data, transforms the current LiDAR points into the map frame with the predicted pose, retrieves nearest-neighbor associations against local planar structures, and incorporates the geometric residuals through iterative updates. This formulation avoids explicit feature extraction and uses the point cloud as a spatial constraint \cite{Xu:21,XuEtAl:22}.
+
+The fusion layer receives FAST-LIO2 and wheel odometry as complementary motion sources.
+
+\section{Proposed Multisensor Fusion}
+\label{sec:ekf}
+
+The fusion filter integrates LiDAR odometry, IMU attitude, and wheel odometry. FAST-LIO2 supplies its pose estimate and covariance, the IMU pipeline supplies attitude, and wheel odometry supplies longitudinal velocity and yaw rate. The adaptive rule changes the wheel-odometry covariance according to the yaw-rate difference between the wheel model and the IMU.
+
+\subsection{Prediction Step}
+
+The EKF state contains position, orientation, linear velocity, and angular velocity:
+\begin{equation}
+\mathbf{x}_k =
+\begin{bmatrix}
+{}^{\mathcal{M}}\mathbf{p}_k \\
+{}^{\mathcal{M}}\boldsymbol{\eta}_k \\
+{}^{\mathcal{R}}\mathbf{v}_k \\
+{}^{\mathcal{R}}\boldsymbol{\omega}_k
+\end{bmatrix}_{12\times 1},
+\label{eq:state}
+\end{equation}
+where ${}^{\mathcal{M}}\mathbf{p}_k=[x_k\;y_k\;z_k]^T$ denotes position in $\mathcal{M}$, ${}^{\mathcal{M}}\boldsymbol{\eta}_k=[\phi_k\;\theta_k\;\psi_k]^T$ contains the Euler angles, and ${}^{\mathcal{R}}\mathbf{v}_k=[v_{x,k}\;v_{y,k}\;v_{z,k}]^T$ and ${}^{\mathcal{R}}\boldsymbol{\omega}_k=[\omega_{x,k}\;\omega_{y,k}\;\omega_{z,k}]^T$ contain the velocities in $\mathcal{R}$.
+
+Under constant body-frame twist during the sampling interval $\Delta t$, the prediction equations follow
+\begin{align}
+{}^{\mathcal{M}}\mathbf{p}_{k|k-1} &= {}^{\mathcal{M}}\mathbf{p}_{k-1}
++ {}^{\mathcal{M}}\mathbf{R}_{\mathcal{R}}(\boldsymbol{\eta}_{k-1}){}^{\mathcal{R}}\mathbf{v}_{k-1}\Delta t, \label{eq:pred_p} \\
+{}^{\mathcal{M}}\boldsymbol{\eta}_{k|k-1} &= {}^{\mathcal{M}}\boldsymbol{\eta}_{k-1}
+\oplus \mathbf{J}({}^{\mathcal{M}}\boldsymbol{\eta}_{k-1}){}^{\mathcal{R}}\boldsymbol{\omega}_{k-1}\Delta t, \label{eq:pred_eta} \\
+{}^{\mathcal{R}}\mathbf{v}_{k|k-1} &= {}^{\mathcal{R}}\mathbf{v}_{k-1}, \label{eq:pred_v} \\
+{}^{\mathcal{R}}\boldsymbol{\omega}_{k|k-1} &= {}^{\mathcal{R}}\boldsymbol{\omega}_{k-1}. \label{eq:pred_w}
+\end{align}
+The matrix ${}^{\mathcal{M}}\mathbf{R}_{\mathcal{R}}(\boldsymbol{\eta}_{k-1})\in SO(3)$ rotates vectors from $\mathcal{R}$ to $\mathcal{M}$, and $\mathbf{J}(\boldsymbol{\eta}_{k-1})$ maps body angular velocity to Euler-angle rates.
+
+The operator $\oplus$ wraps angular addition to $[-\pi,\pi)$:
+\begin{equation}
+\label{eq:angular_sum}
+\alpha_1 \oplus \alpha_2 =
+\operatorname{atan2}\!\left(
+\sin(\alpha_1+\alpha_2),
+\cos(\alpha_1+\alpha_2)
+\right).
+\end{equation}
+The four-quadrant arctangent prevents discontinuities during attitude integration.
+
+The planar motion constraint sets ${}^{\mathcal{R}}\mathbf{v}_k=[v_{x,k}\;0\;0]^T$ and ${}^{\mathcal{R}}\boldsymbol{\omega}_k=[0\;0\;\omega_{z,k}]^T$. The EKF propagates the covariance through
+\begin{equation}
+\mathbf{P}_{k|k-1}
+=
+\mathbf{F}_k\mathbf{P}_{k-1}\mathbf{F}_k^T+\mathbf{Q}_k,
+\label{eq:cov_pred}
+\end{equation}
+where $\mathbf{F}_k$ denotes the prediction-model Jacobian. The implementation uses
+\begin{equation}
+\mathbf{Q}_k=\sigma_f\mathbf{I}_{12},
+\qquad \sigma_f=1\times10^{-3}.
+\label{eq:Q_process}
+\end{equation}
+
+\subsection{Correction Step}
+
+For sensor $s$, the innovation follows
+\begin{equation}
+\mathbf{r}_k^s
+=
+\mathbf{z}_k^s-h_s(\widehat{\mathbf{x}}_{k|k-1}),
+\label{eq:innovation}
+\end{equation}
+with wrapped differences for angular components. The Kalman gain follows
+\begin{equation}
+\mathbf{K}_k^s=
+\mathbf{P}_{k|k-1}\mathbf{H}_s^T
+\left(
+\mathbf{H}_s\mathbf{P}_{k|k-1}\mathbf{H}_s^T
++\mathbf{R}_k^s
+\right)^{-1},
+\label{eq:kalman_gain}
+\end{equation}
+where $\mathbf{H}_s=\partial h_s(\mathbf{x})/\partial\mathbf{x}$ and $\mathbf{R}_k^s$ denotes the measurement covariance.
+
+The state update uses the generalized addition operator $\boxplus$:
+\begin{equation}
+\widehat{\mathbf{x}}_{k|k}
+=
+\widehat{\mathbf{x}}_{k|k-1}
+\boxplus
+\mathbf{K}_k^s\mathbf{r}_k^s.
+\label{eq:state_update}
+\end{equation}
+This operator applies vector addition to translational components and wrapped addition to angular components. The Joseph covariance update follows
+\begin{equation}
+\begin{split}
+\mathbf{P}_{k|k}
+={}&
+(\mathbf{I}-\mathbf{K}_k^s\mathbf{H}_s)
+\mathbf{P}_{k|k-1}
+(\mathbf{I}-\mathbf{K}_k^s\mathbf{H}_s)^T\\
+&+\mathbf{K}_k^s\mathbf{R}_k^s(\mathbf{K}_k^s)^T.
+\end{split}
+\label{eq:joseph_form}
+\end{equation}
+Its quadratic form preserves covariance symmetry and positive semidefiniteness under finite-precision arithmetic \cite{BucyJoseph:68,de2017joseph}.
+
+\subsection{Wheel-Odometry Correction}
+
+The wheel correction uses longitudinal velocity and yaw rate:
+\begin{equation}
+\mathbf{z}_k^{\mathrm{w}}
+=
+\begin{bmatrix}
+{}^{\mathcal{R}}v_{x,k}^{\mathrm{w}} \\
+{}^{\mathcal{R}}\omega_{z,k}^{\mathrm{w}}
+\end{bmatrix}.
+\label{eq:wheel_meas}
+\end{equation}
+The measurement model and Jacobian select the corresponding state components:
+\begin{equation}
+\mathbf{h}_{\mathrm{w}}(\mathbf{x}_k)
+=
+\begin{bmatrix}
+{}^{\mathcal{R}}v_{x,k} \\
+{}^{\mathcal{R}}\omega_{z,k}
+\end{bmatrix},
+\label{eq:wheel_model}
+\end{equation}
+\begin{equation}
+\mathbf{H}_{\mathrm{w}}
+=
+\begin{bmatrix}
+\mathbf{0}_{2\times6} & \mathbf{S}_{\mathrm{w}}
+\end{bmatrix},
+\quad
+\mathbf{S}_{\mathrm{w}}
+=
+\begin{bmatrix}
+1&0&0&0&0&0\\
+0&0&0&0&0&1
+\end{bmatrix}.
+\label{eq:wheel_jac}
+\end{equation}
+
+The adaptive rule updates the wheel covariance online:
+\begin{equation}
+\mathbf{R}_k^{\mathrm{w}}
+=
+\operatorname{diag}
+\left(
+\sigma_{v_x,k}^{2},
+\sigma_{\omega_z,k}^{2}
+\right),
+\label{eq:Rwheel}
+\end{equation}
+where
+\begin{align}
+\sigma_{v_x,k}^{2}
+&=
+\gamma_{v_x}
+\left|
+{}^{\mathcal{R}}\omega_{z,k}^{\mathrm{w}}
+-{}^{\mathcal{R}}\omega_{z,k}^{\mathrm{imu}}
+\right|
++\delta_{v_x},
+\label{eq:rvx}\\
+\sigma_{\omega_z,k}^{2}
+&=
+\gamma_{\omega_z}
+\left|
+{}^{\mathcal{R}}\omega_{z,k}^{\mathrm{w}}
+-{}^{\mathcal{R}}\omega_{z,k}^{\mathrm{imu}}
+\right|
++\delta_{\omega_z}.
+\label{eq:rwz}
+\end{align}
+The gains $\gamma_{v_x}$ and $\gamma_{\omega_z}$ set the variance change, while $\delta_{v_x},\delta_{\omega_z}>0$ set its lower limits. During turns, slip increases the difference between the kinematic and inertial yaw rates. The filter uses this difference to reduce the contribution of wheel odometry without a contact or slip estimator.
+
+\subsection{IMU Correction}
+
+The IMU correction uses the Euler-angle estimate from a complementary filter:
+\begin{equation}
+\mathbf{z}_k^{\mathrm{imu}}
+=
+\begin{bmatrix}
+\phi_k^{\mathrm{imu}} \\
+\theta_k^{\mathrm{imu}} \\
+\psi_k^{\mathrm{imu}}
+\end{bmatrix}.
+\label{eq:imu_meas}
+\end{equation}
+The measurement model and Jacobian follow
+\begin{equation}
+\mathbf{h}_{\mathrm{imu}}(\mathbf{x}_k)
+=
+\boldsymbol{\eta}_k,
+\label{eq:imu_model}
+\end{equation}
+\begin{equation}
+\mathbf{H}_{\mathrm{imu}}
+=
+\begin{bmatrix}
+\mathbf{0}_{3\times3} & \mathbf{I}_3 & \mathbf{0}_{3\times6}
+\end{bmatrix}.
+\label{eq:imu_jac}
+\end{equation}
+The filter assigns a constant diagonal covariance:
+\begin{equation}
+\mathbf{R}_k^{\mathrm{imu}}
+=
+\operatorname{diag}
+\left(
+\sigma_{\phi}^{2},
+\sigma_{\theta}^{2},
+\sigma_{\psi}^{2}
+\right).
+\label{eq:Rimu}
+\end{equation}
+The angular innovation uses circular differences near $\pm\pi$.
+
+\subsection{LiDAR-Odometry Correction}
+
+The LiDAR correction obtains an indirect twist measurement from two consecutive FAST-LIO2 poses separated by $\Delta t$:
+\begin{equation}
+\mathbf{z}_k^{\mathrm{lidar}}
+=
+\begin{bmatrix}
+{}^{\mathcal{R}}\mathbf{v}_k^{\mathrm{lidar}} \\
+{}^{\mathcal{R}}\boldsymbol{\omega}_k^{\mathrm{lidar}}
+\end{bmatrix}.
+\label{eq:lidar_meas}
+\end{equation}
+The kinematic relation gives
+\begin{equation}
+\mathbf{z}_k^{\mathrm{lidar}}
+=
+\begin{bmatrix}
+{}^{\mathcal{M}}\mathbf{R}_{\mathcal{R}}(\boldsymbol{\eta}_{k-1}^{\mathrm{lidar}})^T & \mathbf{0}_{3\times3} \\
+\mathbf{0}_{3\times3} & \mathbf{J}(\boldsymbol{\eta}_{k-1}^{\mathrm{lidar}})^{-1}
+\end{bmatrix}
+\begin{bmatrix}
+\Delta{}^{\mathcal{M}}\mathbf{p}_k \\
+\Delta{}^{\mathcal{M}}\boldsymbol{\eta}_k
+\end{bmatrix}
+\frac{1}{\Delta t},
+\label{eq:lidar_diff}
+\end{equation}
+with
+\begin{align}
+\Delta{}^{\mathcal{M}}\mathbf{p}_k
+&=
+{}^{\mathcal{M}}\mathbf{p}_k^{\mathrm{lidar}}
+-{}^{\mathcal{M}}\mathbf{p}_{k-1}^{\mathrm{lidar}},
+\label{eq:delta_p}\\
+\Delta{}^{\mathcal{M}}\boldsymbol{\eta}_k
+&=
+\operatorname{wrap}\!\left(
+{}^{\mathcal{M}}\boldsymbol{\eta}_k^{\mathrm{lidar}}
+-{}^{\mathcal{M}}\boldsymbol{\eta}_{k-1}^{\mathrm{lidar}}
+\right).
+\label{eq:delta_eta}
+\end{align}
+The measurement model and Jacobian select the twist block:
+\begin{equation}
+\mathbf{h}_{\mathrm{lidar}}(\mathbf{x}_k)
+=
+\begin{bmatrix}
+{}^{\mathcal{R}}\mathbf{v}_k \\
+{}^{\mathcal{R}}\boldsymbol{\omega}_k
+\end{bmatrix},
+\label{eq:lidar_model}
+\end{equation}
+\begin{equation}
+\mathbf{H}_{\mathrm{lidar}}
+=
+\begin{bmatrix}
+\mathbf{0}_{6\times6} & \mathbf{I}_6
+\end{bmatrix}.
+\label{eq:lidar_jac}
+\end{equation}
+
+The filter propagates the FAST-LIO2 pose covariance into the twist-measurement space. Let $\boldsymbol{\Sigma}_{\mathrm{pose},k}^{\mathrm{lidar}}$ denote the $6\times6$ pose covariance and $\mathbf{J}_{h_L}$ the Jacobian of \eqref{eq:lidar_diff}. The measurement covariance follows
+\begin{equation}
+\mathbf{R}_k^{\mathrm{lidar}}
+=
+\mathbf{J}_{h_L}
+\boldsymbol{\Sigma}_{\mathrm{pose},k}^{\mathrm{lidar}}
+\mathbf{J}_{h_L}^{T}.
+\label{eq:Rlidar}
+\end{equation}
+This covariance changes the LiDAR contribution according to the uncertainty reported by FAST-LIO2.
+
+\section{AMCL-Based Localization System}
+\label{sec:amcl}
+
+Fig.~\ref{fig:pipeline} presents the architecture used to evaluate the effect of odometry fusion on map-based localization. Wheel odometry and FAST-LIO2 feed the adaptive EKF, whose output supplies motion increments to AMCL.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=1.05\linewidth]{figures/Localization Pipeline.pdf}}
+\caption{Localization pipeline. Wheel odometry and FAST-LIO2 feed the adaptive EKF, which supplies the motion estimate to AMCL.}
+\label{fig:pipeline}
+\end{figure}
+
+AMCL estimates planar robot pose on a known occupancy map. Its particle filter approximates the posterior $p(x_k\mid z_{1:k},u_{1:k},m)$, where $x_k$ denotes pose, $z_{1:k}$ denotes laser observations, $u_{1:k}$ denotes odometry increments, and $m$ denotes the map \cite{Fox:02,Thrun:05,Arulampalam:02}.
+
+The AMCL motion model propagates particles with translational and rotational odometry increments. The measurement model compares the two-dimensional laser scan with the occupancy map and assigns weights according to their agreement. Kullback--Leibler divergence sampling adjusts the particle count according to the posterior distribution \cite{Fox:02,Thrun:05}.
+
+Every comparison keeps the AMCL parameters, map, laser processing, and initialization unchanged. The odometry source therefore constitutes the experimental variable, and AMCL measures its effect on the final pose estimate.
+
+\section{Experimental Setup}
+\label{sec:exp}
+
+The experiments use EspeleoRob\^o, a four-wheel skid-steering robot for inspection in confined environments. An Intel NUC with an Intel Core i7-8559U processor, four cores, eight threads, and 16~GB of RAM runs the onboard modules. The sensor set includes wheel encoders, an IMU, and a Livox Mid-360 LiDAR. The ROS~2 system contains wheel odometry, FAST-LIO2, the adaptive EKF, and AMCL on a known occupancy map. An OptiTrack motion-capture system supplies the reference trajectory \cite{Krumpek:25}.
+
+\begin{figure}[htbp]
+    \centering
+    \includesvg[width=\linewidth]{figures/Espeleo_Experimental_Framework.svg}
+    \caption{EspeleoRob\^o and the sensors used in the experiments.}
+    \label{fig:espeleo_framework}
+\end{figure}
+
+The filter processes asynchronous wheel-odometry, IMU, and FAST-LIO2 messages. The adaptive rule compares the yaw rate from encoder kinematics with the IMU yaw rate and updates the wheel covariance. The LiDAR branch uses the covariance from FAST-LIO2. This configuration preserves the online data flow during the experiments.
+
+The AMCL branch projects the 3D point cloud into a two-dimensional \texttt{LaserScan} and retains a vertical interval of the measurements. The occupancy map uses the same planar representation. AMCL therefore receives less geometric information than FAST-LIO2, which processes the 3D point cloud.
+
+The experiments first compare wheel odometry, FAST-LIO2, and fused odometry against OptiTrack. They then use each odometry source as the AMCL motion input while holding the remaining localization settings constant. Position error follows
+\begin{equation}
+e_{p,k}
+=
+\sqrt{
+\left(x_k-x_k^{\mathrm{GT}}\right)^2
++
+\left(y_k-y_k^{\mathrm{GT}}\right)^2
+},
+\label{eq:position_error}
+\end{equation}
+and yaw error follows
+\begin{equation}
+e_{\psi,k}
+=
+\left|
+\operatorname{wrap}\!\left(
+\psi_k-\psi_k^{\mathrm{GT}}
+\right)
+\right|.
+\label{eq:yaw_error}
+\end{equation}
+The analysis reports trajectory comparisons, error distributions, and the computation used by the onboard modules.
+
+\begin{table*}[t]
+    \centering
+    \caption{Computational cost of the main embedded system components
+    on an Intel NUC equipped with an Intel Core i7-8559U processor
+    (4 cores, 8 threads, up to 4.5~GHz) and 16~GB of RAM.}
+    \label{tab:computational_cost_process_nuc}
+    \setlength{\tabcolsep}{5pt}
+    \renewcommand{\arraystretch}{1.1}
+    \resizebox{\textwidth}{!}{%
+    \begin{tabular}{lrrrrrrr}
+    \hline
+    Component & Mean CPU (\%) & CPU P95 (\%) & Max. CPU (\%) &
+    Mean RSS (MB) & RSS P95 (MB) & Max. RSS (MB) & Mean threads \\
+    \hline
+    FAST-LIO2                 & 18.44 & 54.28 & 82.87 & 1799.7 & 2531.8 & 3829.8 & 44.8 \\
+    Adaptive EKF filter       & 9.10  & 9.64  & 11.63 & 161.9  & 166.2  & 166.4  & 39.8 \\
+    IMU complementary filter & 14.28 & 52.07 & 55.05 & 141.5  & 145.7  & 145.9  & 32.9 \\
+    \hline
+    \end{tabular}%
+    }
+\end{table*}
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Evaluation Protocol and Data Partition}
+
+The recorded sequences are divided into a development partition and a reserved partition before any parameter is selected. The development partition contains five sequences and supports every design decision and every covariance search reported in Section~\ref{subsec:covariance_selection}. The reserved partition contains two motion-capture sequences, Sequence~1 and Sequence~2, that remain closed until the filter configuration is frozen. All numbers reported in Section~\ref{subsec:reserved_accuracy} come from a single replay of the frozen configuration on the reserved partition, and no parameter is modified after those sequences are opened.
+
+Each replay runs at the recorded rate under simulated time, so the estimators receive the same message ordering and the same computational load as in the online system. The comparison against ground truth uses one common temporal support per sequence, sampled at 20~Hz over the intersection of the wheel-odometry, LiDAR-odometry, fused, and motion-capture streams. Sequence~1 provides 3822 samples over 191.05~s and a ground-truth path of 32.96~m; Sequence~2 provides 3854 samples over 192.65~s and a path of 32.78~m. The two sequences together yield 7676 evaluation samples.
+
+Every estimated trajectory is aligned to the reference with a single SE(2) transform obtained from the first sample of the common support. The same transform applies to the three motion sources, no scale factor is estimated, and no whole-trajectory fit is performed. This choice keeps the reported error attributable to the estimators rather than to the alignment, at the cost of accumulating any initial heading offset over the whole run. Position error follows \eqref{eq:position_error} and yaw error follows \eqref{eq:yaw_error}. The analysis also reports the relative pose error (RPE) over 1~m and 5~m displacement intervals and over 1~s and 5~s time intervals, which separates local motion consistency from accumulated drift.
+
+\subsection{Covariance Parameter Selection}
+\label{subsec:covariance_selection}
+
+The measurement and process covariances of the filter are selected by Bayesian optimization over the five development sequences. A Tree-structured Parzen Estimator draws 200 trials with a fixed seed and 40 random start-up trials. Each trial replays the five development sequences through the same estimation code used online and compares the fused estimate with the raw FAST-LIO2 estimate on the same support.
+
+Table~\ref{tab:search_space} lists the five optimized quantities. The two inflation factors $\kappa_{v_x}$ and $\kappa_{\omega_z}$ scale the wheel measurement covariance in \eqref{eq:Rwheel} through a congruence transform that preserves positive semidefiniteness, and therefore act as a fixed counterpart of the disagreement-driven rule in \eqref{eq:rvx}--\eqref{eq:rwz}. The scale $s_L$ multiplies the LiDAR covariance obtained in \eqref{eq:Rlidar}, and $\sigma_a$ and $\sigma_\alpha$ set the acceleration and angular-acceleration noise densities that generate $\mathbf{Q}_k$ in \eqref{eq:cov_pred}. All five follow log-uniform priors, since they span several decades.
+
+\begin{table}[htbp]
+\centering
+\caption{Search space of the covariance study and the values selected by the best trial. All priors are log-uniform.}
+\label{tab:search_space}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{lccc}
+\hline
+Parameter & Lower & Upper & Selected \\
+\hline
+$\kappa_{\omega_z}$, wheel yaw-rate inflation & $1$ & $10^{10}$ & $2.52\times10^{5}$ \\
+$\kappa_{v_x}$, wheel velocity inflation & $1$ & $10^{6}$ & $3.00\times10^{2}$ \\
+$\sigma_{a}$, accel.\ noise density & $10^{-4}$ & $10^{-1}$ & $1.25\times10^{-4}$ \\
+$\sigma_{\alpha}$, ang.\ accel.\ noise density & $10^{-4}$ & $10^{-1}$ & $1.66\times10^{-4}$ \\
+$s_{L}$, LiDAR covariance scale & $10^{-1}$ & $10^{1}$ & $1.21\times10^{-1}$ \\
+\hline
+\end{tabular}
+\end{table}
+
+The objective is defined before the search starts. For each development sequence the analysis forms the ratio between the fused estimate and FAST-LIO2 for four quantities: position RMSE, position P95, yaw RMSE, and absolute yaw P95. The twenty resulting ratios produce
+\begin{equation}
+J = \bar{\rho} + 0.25\,\rho_{\max} + 1000\,\mathbf{1}\!\left[\text{gate not satisfied}\right],
+\label{eq:objective}
+\end{equation}
+where $\bar{\rho}$ denotes the mean ratio, $\rho_{\max}$ the largest ratio, and the indicator penalizes any trial that does not keep the position and yaw RMSE ratios below $1.05$ and both P95 ratios below $1.0$ on every development sequence. The penalty makes the search prefer configurations that never degrade a sequence, and the $\rho_{\max}$ term discourages solutions that trade one sequence for another.
+
+The best trial reaches $\bar{\rho}=1.0011$ and $\rho_{\max}=1.0176$, so the fused estimate matches FAST-LIO2 to within $0.11\%$ on average across the twenty ratios. No trial of the 200 satisfies the gate on all five development sequences: the selected configuration meets it on two sequences and misses it on three, and its worst ratio comes from the yaw RMSE of one indoor sequence. The search therefore establishes a negative result that constrains the interpretation of the remaining experiments. Under the geometric conditions of the development set, no setting of the covariance model makes the fusion strictly more accurate than the LiDAR--inertial estimator it consumes.
+
+The selected values are informative in themselves. The optimizer inflates the wheel yaw-rate covariance by five orders of magnitude and the wheel longitudinal-velocity covariance by two, which removes almost all yaw information supplied by the kinematic model in \eqref{eq:kinematic_model} while retaining a usable longitudinal constraint. This asymmetry matches the physical argument of Section~\ref{subsec:wheel_odom}: on a skid-steering platform the lateral slip that produces the turn invalidates the yaw-rate term of the kinematic model far more than the longitudinal term. The search recovers that ordering from data alone, without a slip or contact model, and it quantifies the magnitude of the required deflation.
+
+\subsection{Accuracy on the Reserved Motion-Capture Sequences}
+\label{subsec:reserved_accuracy}
+
+Table~\ref{tab:reserved_accuracy} reports the accuracy of the three motion sources against the motion-capture reference on the reserved partition, and Fig.~\ref{fig:reserved_xy} shows the aligned trajectories. Wheel odometry accumulates a position RMSE of 0.4730~m and 0.4169~m on the two sequences, which corresponds to $1.4\%$ and $1.3\%$ of the travelled path, and ends 0.7782~m and 0.6792~m away from the reference. FAST-LIO2 and the proposed fusion both remain near 0.04~m.
+
+\begin{table*}[t]
+\centering
+\caption{Accuracy of the three motion sources against the OptiTrack reference on the two reserved sequences.
+Errors are computed on a 20~Hz common support with a single shared initial SE(2) alignment and no scale estimation.
+Sequence~1 contains 3822 samples over 191.05~s and 32.96~m; Sequence~2 contains 3854 samples over 192.65~s and 32.78~m.}
+\label{tab:reserved_accuracy}
+\setlength{\tabcolsep}{6pt}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{llrrrrrrr}
+\hline
+ & & \multicolumn{3}{c}{Position error [m]} & \multicolumn{2}{c}{Absolute yaw error [rad]} & \multicolumn{2}{c}{RPE over 1~m} \\
+Sequence & Motion source & RMSE & P95 & Final & RMSE & P95 & Translation [m] & Yaw [rad] \\
+\hline
+Sequence 1 & Wheel odometry  & 0.4730 & 0.8246 & 0.7782 & 0.0777 & 0.1527 & 0.0615 & 0.0398 \\
+Sequence 1 & FAST-LIO2       & 0.0409 & 0.0628 & 0.0242 & 0.0050 & 0.0081 & 0.0290 & 0.0028 \\
+Sequence 1 & Proposed fusion & 0.0418 & 0.0640 & 0.0230 & 0.0260 & 0.0540 & 0.0370 & 0.0223 \\
+\hline
+Sequence 2 & Wheel odometry  & 0.4169 & 0.7591 & 0.6792 & 0.0771 & 0.1651 & 0.0581 & 0.0408 \\
+Sequence 2 & FAST-LIO2       & 0.0454 & 0.0710 & 0.0350 & 0.0065 & 0.0043 & 0.0292 & 0.0087 \\
+Sequence 2 & Proposed fusion & 0.0461 & 0.0718 & 0.0368 & 0.0221 & 0.0471 & 0.0365 & 0.0232 \\
+\hline
+\end{tabular}
+\end{table*}
+
+Over the 7676 samples of the combined reserved partition, wheel odometry reaches a position RMSE of 0.4457~m and a P95 of 0.7961~m, FAST-LIO2 reaches 0.0432~m and 0.0662~m, and the fusion reaches 0.0440~m and 0.0670~m. The fusion therefore reduces the position RMSE of wheel odometry by a factor of 10.1 and stays within $1.8\%$ of FAST-LIO2. Under a $5\%$ ranking threshold the two position RMSEs are a near-tie on both sequences ($+2.0\%$ and $+1.6\%$). The maximum position error of the fused estimate is 0.0822~m against 0.0801~m for FAST-LIO2 and 0.8818~m for wheel odometry, so the improvement over wheel odometry holds in the tail of the distribution and not only in the mean. Figs.~\ref{fig:hist_wheel}--\ref{fig:hist_filter} show the Sequence~1 error traces and histograms. The solid, dashed, and dotted vertical lines are the empirical percentiles $\sigma_1=P_{68}$, $\sigma_2=P_{95}$, and $\sigma_3=P_{99}$.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/v2_reserved/hist_error/seq01_position_wheel.pdf}
+\caption{Position error of wheel odometry on Sequence~1. Top: error versus time. Bottom: histogram (blue) and empirical cumulative fraction (red). Vertical lines: $\sigma_1=0.572$~m, $\sigma_2=0.825$~m, $\sigma_3=0.875$~m.}
+\label{fig:hist_wheel}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/v2_reserved/hist_error/seq01_position_lidar.pdf}
+\caption{Position error of FAST-LIO2 on Sequence~1. Top: error versus time. Bottom: histogram (blue) and empirical cumulative fraction (red). Vertical lines: $\sigma_1=0.050$~m, $\sigma_2=0.063$~m, $\sigma_3=0.066$~m.}
+\label{fig:hist_lidar}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/v2_reserved/hist_error/seq01_position_filter.pdf}
+\caption{Position error of the proposed fusion on Sequence~1. Top: error versus time. Bottom: histogram (blue) and empirical cumulative fraction (red). Vertical lines: $\sigma_1=0.051$~m, $\sigma_2=0.064$~m, $\sigma_3=0.067$~m.}
+\label{fig:hist_filter}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.48\textwidth]{figures/v2_reserved/sequence_01/xy_overlay.pdf}
+\hfill
+\includegraphics[width=0.48\textwidth]{figures/v2_reserved/sequence_02/xy_overlay.pdf}
+\caption{Planar trajectories on the reserved motion-capture sequences after a single shared initial SE(2) alignment. Left: Sequence~1. Right: Sequence~2. Wheel odometry drifts off the lemniscate, while FAST-LIO2 and the proposed fusion remain on the OptiTrack path.}
+\label{fig:reserved_xy}
+\end{figure*}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/v2_reserved/sequence_01/error_cdf.pdf}
+\caption{Empirical CDFs of planar position error and absolute wrapped yaw error on Sequence~1. The fused estimate matches FAST-LIO2 in position and lies between FAST-LIO2 and wheel odometry in yaw.}
+\label{fig:reserved_cdf}
+\end{figure}
+
+The yaw results separate the two estimators. The combined yaw RMSE is 0.0774~rad for wheel odometry, 0.0058~rad for FAST-LIO2, and 0.0241~rad for the fusion. The fused estimate improves the wheel yaw error by a factor of 3.2 but remains 4.2 times above FAST-LIO2 ($+424.8\%$ on Sequence~1 and $+241.9\%$ on Sequence~2). This gap is the direct cost of the residual wheel contribution: even with the yaw-rate covariance inflated by $2.52\times10^{5}$, the wheel channel still injects a slip-driven bias that the LiDAR correction removes only partially between scans. Fig.~\ref{fig:reserved_yaw} shows the same ordering over time. The same ordering appears in the local metrics, where the RPE over 1~m gives a yaw error of 0.0223~rad and 0.0232~rad for the fusion against 0.0028~rad and 0.0087~rad for FAST-LIO2, and the RPE over 1~s gives a translation error of 0.0093~m and 0.0091~m for the fusion against 0.0064~m and 0.0065~m for FAST-LIO2 and 0.0110~m and 0.0111~m for wheel odometry.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/v2_reserved/sequence_01/absolute_yaw_error_vs_time.pdf}
+\caption{Absolute wrapped yaw error versus time on Sequence~1. FAST-LIO2 remains near the motion-capture heading, while the fused estimate tracks the wheel-odometry error peaks at a reduced amplitude.}
+\label{fig:reserved_yaw}
+\end{figure}
+
+Two conclusions follow. First, the fusion recovers LiDAR-grade position accuracy from an input pair in which one source is an order of magnitude worse, which is the behaviour the covariance model is designed to produce (Fig.~\ref{fig:reserved_cdf}). Second, in an indoor environment with rich planar geometry, FAST-LIO2 already operates close to the accuracy of the motion-capture reference, so there is almost no headroom for a fusion layer to improve upon it. The measurable benefit of the architecture in these conditions is not accuracy but the availability of a single 20~Hz estimate that degrades gracefully when one input fails, which the outdoor experiment in Section~\ref{subsec:outdoor} examines directly.
+
+\subsection{Filter Consistency and Measurement Handling}
+
+The filter records a diagnostic event for every input message, which allows the covariance behaviour to be audited over the reserved replays. The two sequences produce 5615 and 4945 state results. In both, the reported covariance is finite and positive semidefinite for $100\%$ of the state results, and the largest deviation from symmetry is $5.0\times10^{-20}$ and $3.0\times10^{-20}$. The Joseph update of \eqref{eq:joseph_form} therefore preserves the structural properties of $\mathbf{P}_{k|k}$ to the level of the floating-point representation over runs of more than three minutes, which the standard update form does not guarantee once the wheel covariance is inflated by five orders of magnitude within a single step. On Sequence~1 the covariance trace has a median of $2.44\times10^{-3}$ and a P95 of $8.25\times10^{-3}$; Sequence~2 shows the same pattern, with a median of $2.37\times10^{-3}$ and a P95 of $6.10\times10^{-3}$. The maximum of $2.00$ occurs only at initialization, where the state starts from the prior variances.
+
+The innovation gate applied to the LiDAR correction is active throughout. Of the 1912 and 1928 LiDAR events, $7.9\%$ and $8.1\%$ pass the gate directly, $82.0\%$ and $81.8\%$ are admitted through the robust path with an inflated measurement covariance, and $9.9\%$ are rejected in both sequences. The wheel branch, resampled onto a fixed 50~ms grid, contributes 3618 and 2974 accepted corrections, with 85 and 43 cycles advancing by prediction alone when no wheel sample falls inside the admissible age window. The high proportion of robustly admitted LiDAR updates indicates that the covariance reported by FAST-LIO2, once scaled by $s_L=0.121$, is optimistic with respect to the observed innovations. The gate and the inflation path together keep those updates usable instead of discarding them, which is what prevents the rejection rate from growing during the fast turns of the lemniscate trajectory.
+
+\subsection{Computational Cost}
+
+Table~\ref{tab:computational_cost_process_nuc} reports the load of the onboard modules. The fusion filter uses a mean of $9.10\%$ CPU with a P95 of $9.64\%$ and a maximum of $11.63\%$, and its resident memory stays between 161.9~MB and 166.4~MB. The narrow spread between the mean and the maximum reflects the fixed cost of a fixed-dimension EKF running on a deterministic grid: the update cost does not depend on the environment, unlike the scan-to-map alignment.
+
+FAST-LIO2 uses a mean of $18.44\%$ CPU, but its P95 of $54.28\%$ and its maximum of $82.87\%$ show that its cost is driven by the observed geometry. Its resident memory grows to 3829.8~MB as the ikd-Tree local map expands. The fusion layer therefore adds about half of the mean CPU of FAST-LIO2 and less than a tenth of its mean memory, and its bounded and predictable footprint is what allows it to run alongside FAST-LIO2, the IMU complementary filter, and AMCL on the same Intel NUC without displacing the localization stack.
+
+\subsection{Outdoor Loop Closure and AMCL Localization}
+\label{subsec:outdoor}
+
+Motion capture is not available outdoors, so the outdoor sequences are evaluated by loop closure. The robot returns to its starting point, and the distance between the first and the last pose measures the accumulated drift. Table~\ref{tab:loop_closure} reports this distance, the length of the path described by each estimate, and their ratio, on a sequence recorded outside the laboratory and localized against a map built from a separate outdoor session. The path length is measured along each estimated trajectory, so a diverging estimate inflates its own path; the ratio normalizes this effect and is the quantity to compare.
+
+\begin{table}[htbp]
+\centering
+\caption{Loop-closure error on the outdoor sequence. AMCL rows use the same map, scan stream, parameters, particle limits, and initial pose, and differ only in the odometry source that drives the motion model.}
+\label{tab:loop_closure}
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{lrrr}
+\hline
+Motion source & Closure [m] & Path [m] & Ratio \\
+\hline
+Wheel odometry     &  43.92 &  100.49 & 0.437 \\
+FAST-LIO2          & 853.51 & 1270.64 & 0.672 \\
+Proposed fusion    &  32.64 &  334.28 & 0.098 \\
+\hline
+AMCL (wheel)       &  23.03 &  109.69 & 0.210 \\
+AMCL (FAST-LIO2)   &   1.93 &  915.03 & 0.002 \\
+AMCL (fusion)      &  37.63 &  243.17 & 0.155 \\
+\hline
+\end{tabular}
+\end{table}
+
+At the odometry level the outdoor sequence inverts the indoor ranking. FAST-LIO2 diverges, ending 853.51~m from its starting point after describing a path of 1270.64~m, a closure ratio of $0.672$. The open outdoor scene offers few of the planar structures on which the scan-to-map alignment depends, and once the registration loses its geometric constraints the inertial propagation carries the estimate away without correction. Wheel odometry does not diverge in the same way but accumulates a ratio of $0.437$, consistent with the slip behaviour measured indoors. The fusion closes at 32.64~m over a 334.28~m path, a ratio of $0.098$, between four and seven times better than either input. Neither input is reliable in this scene, and the covariance model prevents the failure of one from propagating into the output, which is the property that the reserved indoor experiment cannot expose.
+
+At the localization level the ranking does not follow the odometry ranking. AMCL driven by FAST-LIO2 closes at 1.93~m despite consuming the diverging estimate, because the particle filter continuously reweights against the occupancy map and its measurement model dominates a motion model that is grossly wrong but rich in relative motion. AMCL driven by the fusion and by wheel odometry closes at 37.63~m and 23.03~m and does not recover on this map. These outcomes are reported as measured, without endpoint selection or per-condition retuning. On a second outdoor sequence whose own map is used for localization, all three AMCL conditions converge and close between 1.65~m and 1.68~m, while the odometry sources close at 1.85~m for the fusion, 0.46~m for FAST-LIO2, and 22.71~m for wheel odometry. That second sequence is a self-map consistency check rather than an independent generalization test, and it is reported as such.
+
+The comparison therefore does not support the hypothesis stated in Section~\ref{sec:intro} that a lower local odometry error necessarily narrows the AMCL error distribution. The particle filter is a nonlinear estimator with its own convergence basin, and on an independent outdoor map the agreement between the two-dimensional scan projection and the occupancy grid governs the outcome more strongly than the quality of the motion increments. The fusion layer improves the odometry that AMCL consumes, but on this map that improvement does not transfer to the posterior.
+
+\subsection{Limitations}
+
+The reserved partition contains two sequences of about 33~m recorded in one indoor environment with one motion pattern, which bounds the statistical weight of the accuracy comparison. The fusion does not improve on FAST-LIO2 indoors, and the covariance search shows that no configuration in the explored space does; the yaw error of the fused estimate remains above that of the LiDAR--inertial estimator in every reserved sequence. The outdoor evaluation relies on loop closure rather than on an external reference, so it measures accumulated drift and not instantaneous error, and one of the two outdoor maps is derived from the sequence localized against it. The AMCL comparison uses a two-dimensional projection of the LiDAR data, which discards the vertical structure available to FAST-LIO2 and limits the conclusions to that projection. Finally, the installed AMCL stack does not publish recovery or resampling events, so convergence is characterized through the particle-cloud size and the covariance trace rather than through the internal adaptation of the filter.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper presented an EKF-based fusion architecture that combines wheel odometry, IMU attitude, and FAST-LIO2 into a single motion estimate for map-based localization, with a covariance model that regulates the contribution of the wheel channel and a Joseph update that preserves the structure of the covariance under large and abrupt changes of the measurement weights.
+
+On two reserved motion-capture sequences the fused estimate reached a position RMSE of 0.0440~m over 7676 samples, a reduction by a factor of 10.1 with respect to wheel odometry and within $1.8\%$ of FAST-LIO2, while its yaw RMSE of 0.0241~rad sat between the two inputs. A Bayesian search of 200 trials over the covariance model returned a mean accuracy ratio of 1.0011 against FAST-LIO2 and, more informatively, failed to find any configuration that improves on the LiDAR--inertial estimator across the whole development set. The values it selected deflate the wheel yaw-rate covariance by five orders of magnitude against two for the longitudinal velocity, which recovers from data the asymmetry predicted by the skid-steering slip model. The diagnostic audit confirmed that the covariance remained finite and positive semidefinite for every state result, with symmetry preserved to $5\times10^{-20}$, and the filter sustained this behaviour at a mean cost of $9.10\%$ CPU and 161.9~MB of memory, roughly half of the mean CPU and a tenth of the memory of FAST-LIO2.
+
+The outdoor experiment delimited where the architecture is useful. When FAST-LIO2 diverged in an open scene and closed a loop at $67\%$ of its own path length, the fusion held the closure at $9.8\%$, four to seven times better than either input. That robustness at the odometry level did not transfer to the particle filter: on an independent outdoor map, AMCL driven by the diverging LiDAR estimate converged while AMCL driven by the fused estimate did not. The premise that a more accurate motion input narrows the AMCL error distribution therefore does not hold in general, and the interaction between the motion model and the scan-to-map likelihood requires separate treatment.
+
+Future work will evaluate the disagreement-driven covariance rule under degraded LiDAR geometry, where the fixed inflation selected indoors is expected to be suboptimal, and will extend the reserved partition to more environments and motion patterns so that the accuracy comparison carries greater statistical weight. Work on the localization stage will address the coupling between the projected two-dimensional scan and the occupancy map that governs AMCL convergence outdoors, and will incorporate consistency measures such as the normalized estimation error squared to verify that the reported covariance matches the observed error over the full trajectory.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

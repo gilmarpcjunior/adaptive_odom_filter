@@ -1,0 +1,36 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.55in]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{lmodern}
+\pagestyle{empty}
+\setlength{\tabcolsep}{3pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\begin{document}
+\begin{table}[ht]
+\centering
+\scriptsize
+\caption{Inside-lab accuracy comparison on common support against \textit{Ground Truth}. The table reports all three odometry sources for each sequence; lower is better.}
+\label{tab:inside-lab-v2-accuracy}
+\begin{tabularx}{\textwidth}{l r r r r r r r Y}
+\toprule
+Source & $N$ & Pos. RMSE (m) & Pos. $p95$ (m) & Yaw RMSE (rad) & Yaw $p95$ (rad) & 1\,s trans. RPE (m) & 1\,s yaw RPE (rad) & Filter comparison \\
+\midrule
+\multicolumn{9}{l}{\textit{Sequence 1: common support $N=3822$, duration 191.05\,s}} \\
+Wheel Odom & 3822 & 0.4730 & 0.8246 & 0.0777 & 0.1527 & 0.0110 & 0.0131 & degrades vs LiDAR \\
+LiDAR Odom & 3822 & \ensuremath{\approx}0.0409 & \ensuremath{\approx}0.0628 & \textbf{0.0050} & \textbf{0.0081} & \textbf{0.0064} & \textbf{0.0016} & reference \\
+Filter Odom & 3822 & \ensuremath{\approx}0.0418 & \ensuremath{\approx}0.0640 & \underline{0.0260} & \underline{0.0540} & \underline{0.0093} & \underline{0.0112} & position near-tie; yaw degrades +424.8\% vs LiDAR \\
+\midrule
+\multicolumn{9}{l}{\textit{Sequence 2: common support $N=3854$, duration 192.65\,s}} \\
+Wheel Odom & 3854 & 0.4169 & 0.7591 & 0.0771 & 0.1651 & 0.0111 & \underline{0.0153} & degrades vs LiDAR \\
+LiDAR Odom & 3854 & \ensuremath{\approx}0.0454 & \ensuremath{\approx}0.0710 & \textbf{0.0065} & \textbf{0.0043} & \textbf{0.0065} & \textbf{0.0075} & reference \\
+Filter Odom & 3854 & \ensuremath{\approx}0.0461 & \ensuremath{\approx}0.0718 & \underline{0.0221} & \underline{0.0471} & \underline{0.0091} & 0.0163 & position near-tie; yaw degrades +241.9\% vs LiDAR \\
+\bottomrule
+\end{tabularx}
+
+\vspace{2pt}
+\parbox{0.98\textwidth}{\scriptsize\textit{Ranking rule.} Bold and underline identify the best and second-best deterministic values when the second value is at least 5\% above the best. The $\approx$ marker denotes a LiDAR/Filter positional near-tie below that practical-gap threshold; it is not an inferential significance test. RPE uses the declared fixed 1\,s interval; the full 5\,s and 1/5\,m results remain in the machine-readable metrics. Filter Odom is the selected frozen candidate condition and is not claimed to be proven superior to LiDAR Odom.}
+\end{table}
+\end{document}

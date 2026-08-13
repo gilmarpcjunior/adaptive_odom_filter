@@ -1,0 +1,191 @@
+{
+  "binary_path": "/home/diogo/adaptive_odom_filter/install_v2_optimization_ros_r1/adaptive_odom_filter/lib/adaptive_odom_filter/adaptive_odom_filter_node",
+  "binary_sha256": "97864adc17487dfd31ded8645468ee51b5b3a0ac5ebb3b3645e045fd227983c7",
+  "complete_parameters": {
+    "lidar_pose_scale": 0.12144245805276063,
+    "process_accel_noise_density": 0.000125370101936449,
+    "process_angular_accel_noise_density": 0.00016580049597533355,
+    "wheel_vx_covariance_inflation": 300.0651692809381,
+    "wheel_wz_covariance_inflation": 251990.7578097054
+  },
+  "config_path": "/home/diogo/adaptive_odom_filter/config/final_indoor_filter_v2_frozen.yaml",
+  "config_sha256": "1bda29090bf89fcf9d2b8306477d4c8ca81182614a85e5f990de4484beeb7983",
+  "conservative_fallback": {
+    "disposition": "SOURCE_EQUIVALENT_CONSERVATIVE_FALLBACK",
+    "path": "/home/diogo/adaptive_odom_filter/config/final_indoor_filter_v2_conservative_fallback.yaml",
+    "sha256": "fc1621adec83563135664b5698957f7667ac45381d8457c72b9709dd2f8e49c3"
+  },
+  "dataset_hashes": {
+    "gt_rec_01": {
+      "expected_count": 1292,
+      "raw": {
+        "count": 1292,
+        "position_p95_m": 0.12977655276908903,
+        "position_rmse_m": 0.08941159426134136,
+        "yaw_p95_abs_rad": 0.04145437592150713,
+        "yaw_rmse_rad": 0.037383038546697014
+      },
+      "trace": "filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/canonical_trace_cache/gt_rec_01.csv",
+      "trace_sha256": "2262101ff25d40b29459c87bb6bed71f83250d41bef9c49df92eaca78a95b4f4"
+    },
+    "gt_rec_03": {
+      "expected_count": 1940,
+      "raw": {
+        "count": 1940,
+        "position_p95_m": 0.07573625960287593,
+        "position_rmse_m": 0.0528242302057958,
+        "yaw_p95_abs_rad": 0.010565421855352935,
+        "yaw_rmse_rad": 0.00755355918395042
+      },
+      "trace": "filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/canonical_trace_cache/gt_rec_03.csv",
+      "trace_sha256": "74acb216bf2858709f46f06c81cc601340755878bb4d687ba86bc836414e1195"
+    },
+    "gt_rec_04": {
+      "expected_count": 1445,
+      "raw": {
+        "count": 1445,
+        "position_p95_m": 0.09371192437933473,
+        "position_rmse_m": 0.06870746794215828,
+        "yaw_p95_abs_rad": 0.03211734526487975,
+        "yaw_rmse_rad": 0.0278303342527522
+      },
+      "trace": "filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/canonical_trace_cache/gt_rec_04.csv",
+      "trace_sha256": "f9d56cff16560258c60ecee06d6aae6afd1ad2cdb020b7d14beee977af97259a"
+    },
+    "inside_lab_mocap_02": {
+      "expected_count": 2515,
+      "raw": {
+        "count": 2515,
+        "position_p95_m": 0.08944820617869237,
+        "position_rmse_m": 0.0650925034568714,
+        "yaw_p95_abs_rad": 0.009046498681601586,
+        "yaw_rmse_rad": 0.005238462570609287
+      },
+      "trace": "filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/canonical_trace_cache/inside_lab_mocap_02.csv",
+      "trace_sha256": "d6bca11971c859c1e6a720922d1b150793f33063a867ee5c973c1bc46f350389"
+    },
+    "leminiskata_gt_03": {
+      "expected_count": 1566,
+      "raw": {
+        "count": 1566,
+        "position_p95_m": 0.09918701838078686,
+        "position_rmse_m": 0.06481572963068792,
+        "yaw_p95_abs_rad": 0.031894107520808124,
+        "yaw_rmse_rad": 0.02940446376766568
+      },
+      "trace": "filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/canonical_trace_cache/leminiskata_gt_03.csv",
+      "trace_sha256": "b8cf0344e81a88bb8c8f80e0e2e015b9bba9278c08b7371e477af0f52207437d"
+    }
+  },
+  "dependency_versions": {
+    "optuna": "4.5.0",
+    "platform": "Linux-6.8.0-137-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3 (main, Jun 19 2026, 12:46:00) [GCC 13.3.0]"
+  },
+  "disposition": "BEST_FINITE_FUSED_CANDIDATE__SAFETY_GATE_FAILED__NOT_APPROVED_AS_FASTLIO2_IMPROVEMENT",
+  "effective_config_hash": "pending_production_validation_all_bags",
+  "objective": 1001.2554841796381,
+  "objective_components": {
+    "mean": 1.001084021900733,
+    "worst": 1.0176006309495893
+  },
+  "per_bag": {
+    "gt_rec_01": {
+      "metrics": {
+        "count": 1292,
+        "position_p95_m": 0.12977655276908903,
+        "position_rmse_m": 0.08940239063787037,
+        "yaw_p95_abs_rad": 0.04144615858409039,
+        "yaw_rmse_rad": 0.03738173948737977
+      },
+      "ratios": {
+        "position_p95_m": 1.0,
+        "position_rmse_m": 0.9998970645412708,
+        "yaw_p95_abs_rad": 0.9998017739446302,
+        "yaw_rmse_rad": 0.999965250034033
+      }
+    },
+    "gt_rec_03": {
+      "metrics": {
+        "count": 1940,
+        "position_p95_m": 0.07573625960287593,
+        "position_rmse_m": 0.052840774295341605,
+        "yaw_p95_abs_rad": 0.010523642877173663,
+        "yaw_rmse_rad": 0.007538746570485525
+      },
+      "ratios": {
+        "position_p95_m": 1.0,
+        "position_rmse_m": 1.000313191304092,
+        "yaw_p95_abs_rad": 0.9960456876449184,
+        "yaw_rmse_rad": 0.9980389888919692
+      }
+    },
+    "gt_rec_04": {
+      "metrics": {
+        "count": 1445,
+        "position_p95_m": 0.09368868247404886,
+        "position_rmse_m": 0.06873728830720428,
+        "yaw_p95_abs_rad": 0.032180081305562866,
+        "yaw_rmse_rad": 0.02784994359885158
+      },
+      "ratios": {
+        "position_p95_m": 0.9997519856150666,
+        "position_rmse_m": 1.000434019269508,
+        "yaw_p95_abs_rad": 1.0019533383025814,
+        "yaw_rmse_rad": 1.0007046033267617
+      }
+    },
+    "inside_lab_mocap_02": {
+      "metrics": {
+        "count": 2515,
+        "position_p95_m": 0.0894601726343576,
+        "position_rmse_m": 0.0651131201063628,
+        "yaw_p95_abs_rad": 0.009100668655019758,
+        "yaw_rmse_rad": 0.005330662817057818
+      },
+      "ratios": {
+        "position_p95_m": 1.000133780834479,
+        "position_rmse_m": 1.0003167284771135,
+        "yaw_p95_abs_rad": 1.0059879490756287,
+        "yaw_rmse_rad": 1.0176006309495893
+      }
+    },
+    "leminiskata_gt_03": {
+      "metrics": {
+        "count": 1566,
+        "position_p95_m": 0.09918701838078686,
+        "position_rmse_m": 0.06481984376779847,
+        "yaw_p95_abs_rad": 0.03192082217366565,
+        "yaw_rmse_rad": 0.029399593411878835
+      },
+      "ratios": {
+        "position_p95_m": 1.0,
+        "position_rmse_m": 1.0000634743623806,
+        "yaw_p95_abs_rad": 1.0008376046528376,
+        "yaw_rmse_rad": 0.9998343667878004
+      }
+    }
+  },
+  "production_validation": {
+    "completed_bags": [
+      "inside_lab_mocap_02"
+    ],
+    "path": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/production_validation/trial_152_5x",
+    "status": "IN_PROGRESS"
+  },
+  "safety_gates": [
+    false,
+    true,
+    true,
+    false,
+    false
+  ],
+  "schema_version": "v2_frozen_metadata_r1",
+  "search_space_sha256": "5faae4a61ab2397511d5da27f545c7e3145538643801366f028ca6ccb92425fa",
+  "selection": "lowest_predeclared_objective among 200 completed trials; no feasible trial exists",
+  "source_revision": "c00ae0543a7f88e7d02e6c7dfb84e88c0680b953",
+  "study_database": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_development_corrections/v2_optimization_freeze_20260812_r1/full.sqlite3",
+  "study_database_sha256": "dca23d7d0a3edb23aec319869eada952def7e64903acecf41e8ddaf87b761dff",
+  "study_manifest_sha256": "1b65e96e074f34be046cc2ae2da0c8d12ffb98212e95f7cf3893bb1452fcfa83",
+  "winning_trial": 152
+}

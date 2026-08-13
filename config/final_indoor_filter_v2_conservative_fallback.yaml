@@ -1,0 +1,64 @@
+# Strict Filter v2 development configuration.
+# Native state: [px_world(m), py_world(m), yaw_world_body(rad),
+#                v_body_x(m/s), wz_body(rad/s)].
+# Every key below is consumed by the v2 ROS node or replay contract.
+adaptive_odom_filter:
+  ros__parameters:
+    filter_version: "v2_planar_direct_pose"
+    mode: "v2_fixed_fusion"
+    use_imu: false
+    wheel_infinite_r: true
+    wheel_grid_period_sec: 0.05
+    wheel_max_channel_skew_sec: 0.01
+    wheel_max_channel_age_sec: 0.06
+    merger_queue_size: 8192
+    input_queue_depth: 8192
+    output_queue_depth: 8192
+    build_identity: "v2-source-equivalent-conservative-fallback"
+    launch_override: ""
+    runtime_mode: "ros2_production"
+    enableFilter: true
+    enable_imu_attitude_update: false
+    enable_imu_gyro_indicator: true
+    gyro_max_age_sec: 0.010
+    enableWheel: true
+    enableLidar: true
+    enableVisual: false
+    measurement_reorder_window_sec: 0.050
+    wheel_use_vx: true
+    wheel_use_wz: true
+    process_accel_noise_density: 0.006513007615711607
+    process_angular_accel_noise_density: 0.004294324547734237
+    lidar_pose_scale: 1.0
+    lidar_innovation_gate: 16.266236
+    wheel_innovation_gate: 13.815511
+    lidar_covariance_floor: 1.0e-9
+    wheel_covariance_floor: 0.0
+    wheel_vx_covariance_inflation: 1.0
+    wheel_wz_covariance_inflation: 1.0
+    lidar_missing_covariance: 0.25
+    source_anchor_invalid_covariance: 1.0
+    primary_robust_max_inflation: 1.0e6
+    primary_recovery_reject_streak: 3
+    initial_velocity_variance: 1.0
+    initial_yaw_rate_variance: 1.0
+    wheel_vx_scale: 1.0
+    gamma_vx: 0.0
+    gamma_omegaz: 0.0
+    source_anchored_mode: false
+    source_anchor_on_conflict: true
+    imu_topic: "/livox/imu"
+    wheel_odom_topic: "/corrected_wheel/odom"
+    lidar_odom_topic: "/Odometry"
+    filter_odom_topic: "/filter_odom"
+    odom_frame_id: "chassis_init"
+    base_frame_id: "body"
+    expected_lidar_frame: "camera_init"
+    expected_lidar_child_frame: "body"
+    expected_wheel_frame: "chassis_init"
+    expected_wheel_child_frame: "wheel_odom"
+    strict_frame_assertions: true
+    diagnostics_enabled: true
+    diagnostics_path: ""
+    adaptive_disagreement_threshold: 0.0
+    adaptive_max_variance: 1000000.0

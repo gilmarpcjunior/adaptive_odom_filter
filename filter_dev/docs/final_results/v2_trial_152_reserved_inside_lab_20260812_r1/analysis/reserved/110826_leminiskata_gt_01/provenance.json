@@ -1,0 +1,74 @@
+{
+  "generated_output_bag": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/runs/reserved/110826_leminiskata_gt_01/outputs",
+  "original_bag": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_01",
+  "products": {
+    "association_table": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/common_support_association.csv",
+    "matlab_manifest": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/matlab_manifest.json",
+    "metrics_json": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/metrics.json",
+    "native_csv_directory": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/native",
+    "standardized_csv_directory": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/standardized"
+  },
+  "schema": "lars2026-v2-reserved-provenance-v1",
+  "streams": {
+    "filter": {
+      "child_frame_ids": [
+        "body"
+      ],
+      "covariance_field": "pose.covariance",
+      "frame_ids": [
+        "chassis_init"
+      ],
+      "message_type": "nav_msgs/msg/Odometry",
+      "native_end_stamp": 1786483039.8003504,
+      "native_message_count": 5615,
+      "native_start_stamp": 1786482843.5,
+      "timestamp_source": "message.header.stamp",
+      "topic": "/filter_odom"
+    },
+    "gt": {
+      "child_frame_ids": [
+        "espeleo/base_link"
+      ],
+      "covariance_field": "pose.covariance",
+      "frame_ids": [
+        "map"
+      ],
+      "message_type": "nav_msgs/msg/Odometry",
+      "native_end_stamp": 1786483039.8374965,
+      "native_message_count": 50991,
+      "native_start_stamp": 1786482835.8895967,
+      "timestamp_source": "message.header.stamp",
+      "topic": "/espeleo/Odom"
+    },
+    "lidar": {
+      "child_frame_ids": [
+        "body"
+      ],
+      "covariance_field": "pose.covariance",
+      "frame_ids": [
+        "camera_init"
+      ],
+      "message_type": "nav_msgs/msg/Odometry",
+      "native_end_stamp": 1786483039.8003504,
+      "native_message_count": 1912,
+      "native_start_stamp": 1786482848.7003505,
+      "timestamp_source": "message.header.stamp",
+      "topic": "/Odometry"
+    },
+    "wheel": {
+      "child_frame_ids": [
+        "wheel_odom"
+      ],
+      "covariance_field": "pose.covariance",
+      "frame_ids": [
+        "chassis_init"
+      ],
+      "message_type": "nav_msgs/msg/Odometry",
+      "native_end_stamp": 1786483039.8,
+      "native_message_count": 3703,
+      "native_start_stamp": 1786482843.5,
+      "timestamp_source": "message.header.stamp",
+      "topic": "/corrected_wheel/odom"
+    }
+  }
+}

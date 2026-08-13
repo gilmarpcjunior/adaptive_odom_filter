@@ -1,0 +1,55 @@
+{
+  "alignment": {
+    "policy": "single_shared_initial_se2",
+    "reference": "canonical_fixed_grid_odometry_origin_at_first_common_support",
+    "scale": 1.0,
+    "source_specific_alignment": false,
+    "translation_x_m": 0.02204333307250287,
+    "translation_y_m": 0.04277554039486495,
+    "yaw_rad": 0.056031178405246324
+  },
+  "bags": [
+    {
+      "name": "110826_leminiskata_gt_01",
+      "sources": {
+        "filter": {
+          "file": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/standardized/filter_with_gt.csv",
+          "kind": "regenerated_v2_filter",
+          "label": "Filter Odom"
+        },
+        "lidar": {
+          "file": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/standardized/lidar_with_gt.csv",
+          "kind": "recorded_fast_lio2",
+          "label": "LiDAR Odom"
+        },
+        "wheel": {
+          "file": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/standardized/wheel_with_gt.csv",
+          "kind": "regenerated_fixed_grid_wheel",
+          "label": "Wheel Odom"
+        }
+      },
+      "split": "reserved"
+    }
+  ],
+  "classification": "final_reserved_ground_truth",
+  "development_only": false,
+  "gt_policy": {
+    "association_table": "/home/diogo/adaptive_odom_filter/filter_dev/docs/final_results/v2_trial_152_reserved_inside_lab_20260812_r1/analysis/reserved/110826_leminiskata_gt_01/common_support_association.csv",
+    "common_fixed_rate_hz": 20.0,
+    "linear_xy_unwrapped_yaw_interpolation": true,
+    "native_timestamps": true,
+    "support": "intersection_of_all_sources_and_gt"
+  },
+  "gt_source": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_01:/espeleo/Odom",
+  "paper_use": "final reserved ground-truth evaluation",
+  "rpe": {
+    "additional_intervals": {
+      "translation_distance_m": 5.0,
+      "yaw_interval_s": 5.0
+    },
+    "interval_status": "final",
+    "translation_distance_m": 1.0,
+    "yaw_interval_s": 1.0
+  },
+  "schema": "lars2026-matlab-run-manifest-v1"
+}

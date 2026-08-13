@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generated_on": "2026-08-11",
-  "policy": "The groups are disjoint and immutable. The final group is evaluation-only from this manifest onward. No Optuna, covariance fitting, gamma/delta fitting, search-range modification, or parameter selection may read FINAL_INDOOR_EVALUATION entries.",
+  "policy": "Task-authoritative split: the 2026-08-10 GT development bags plus canonical 110826_lemniskata_gt_03 are CALIBRATION_DEVELOPMENT. Canonical 110826_lemniskata_gt_01 and 110826_lemniskata_gt_02 are locked FINAL_INDOOR_EVALUATION and must remain untouched until after freeze. gt_rec_02 is discarded/deleted and is not an expected input or experimental unit.",
   "groups": {
     "CALIBRATION_DEVELOPMENT": [
       {
@@ -45,36 +45,6 @@
         "metadata_sha256": "7ac1f2ff90da95cb6fd0ea20c9d7afdea1dd4c35bb527e2946c50987f7bbc8e7",
         "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_01/100826_lars_gt_rec_01_0.mcap",
         "data_sha256": "e88a2cbb8af966db73e3b088a6f50f1a6138cf0c597da0ed3d5fb5364e790339",
-        "immutable": true,
-        "raw_wheel_topics": [
-          "/device1/get_joint_state",
-          "/device3/get_joint_state",
-          "/device4/get_joint_state",
-          "/device6/get_joint_state"
-        ],
-        "required_topics": [
-          "/espeleo/Odom",
-          "/Odometry",
-          "/livox/imu",
-          "/odom",
-          "/device1/get_joint_state",
-          "/device3/get_joint_state",
-          "/device4/get_joint_state",
-          "/device6/get_joint_state"
-        ],
-        "calibration_or_selection_allowed": true
-      },
-      {
-        "alias": "gt_rec_02",
-        "bag_name": "100826_lars_gt_rec_02",
-        "recording_date": "2026-08-10",
-        "role": "CALIBRATION_DEVELOPMENT",
-        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_02",
-        "storage_id": "mcap",
-        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_02/metadata.yaml",
-        "metadata_sha256": "245c19b9ab89e2fe8efec09ccda264586309eef0df47c7f02baf0f33f59a48fa",
-        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/100826_lars_gt_rec_02/100826_lars_gt_rec_02_0.mcap",
-        "data_sha256": "add83934d01694b6441f1ba5064cd98bde619feb0a0c701bf27a3ac60fd922f7",
         "immutable": true,
         "raw_wheel_topics": [
           "/device1/get_joint_state",
@@ -153,6 +123,37 @@
           "/device6/get_joint_state"
         ],
         "calibration_or_selection_allowed": true
+      },
+      {
+        "alias": "leminiskata_gt_03",
+        "bag_name": "110826_leminiskata_gt_03",
+        "recording_date": "2026-08-11",
+        "role": "CALIBRATION_DEVELOPMENT",
+        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03",
+        "storage_id": "mcap",
+        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03/metadata.yaml",
+        "metadata_sha256": "07732c3cf4c1fc67d1520604ad8bc1bc1baabd70de117686cf06bed4b41464ae",
+        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03/110826_leminiskata_gt_03_0.mcap",
+        "data_sha256": "267c015492fb17655319bfa9fb382e2ac2bfd4748a4067bc4ce22f8708d38130",
+        "immutable": true,
+        "raw_wheel_topics": [
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "required_topics": [
+          "/espeleo/Odom",
+          "/Odometry",
+          "/livox/imu",
+          "/odom",
+          "/device1/get_joint_state",
+          "/device3/get_joint_state",
+          "/device4/get_joint_state",
+          "/device6/get_joint_state"
+        ],
+        "calibration_or_selection_allowed": true,
+        "canonical_name": "110826_lemniskata_gt_03"
       }
     ],
     "FINAL_INDOOR_EVALUATION": [
@@ -184,7 +185,8 @@
           "/device4/get_joint_state",
           "/device6/get_joint_state"
         ],
-        "calibration_or_selection_allowed": false
+        "calibration_or_selection_allowed": false,
+        "canonical_name": "110826_lemniskata_gt_01"
       },
       {
         "alias": "leminiskata_gt_02",
@@ -214,37 +216,8 @@
           "/device4/get_joint_state",
           "/device6/get_joint_state"
         ],
-        "calibration_or_selection_allowed": false
-      },
-      {
-        "alias": "leminiskata_gt_03",
-        "bag_name": "110826_leminiskata_gt_03",
-        "recording_date": "2026-08-11",
-        "role": "FINAL_INDOOR_EVALUATION",
-        "absolute_path": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03",
-        "storage_id": "mcap",
-        "metadata_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03/metadata.yaml",
-        "metadata_sha256": "07732c3cf4c1fc67d1520604ad8bc1bc1baabd70de117686cf06bed4b41464ae",
-        "data_file": "/media/diogo/SSD_CORO/bags_espeleo_diogo/110826_leminiskata_gt_03/110826_leminiskata_gt_03_0.mcap",
-        "data_sha256": "267c015492fb17655319bfa9fb382e2ac2bfd4748a4067bc4ce22f8708d38130",
-        "immutable": true,
-        "raw_wheel_topics": [
-          "/device1/get_joint_state",
-          "/device3/get_joint_state",
-          "/device4/get_joint_state",
-          "/device6/get_joint_state"
-        ],
-        "required_topics": [
-          "/espeleo/Odom",
-          "/Odometry",
-          "/livox/imu",
-          "/odom",
-          "/device1/get_joint_state",
-          "/device3/get_joint_state",
-          "/device4/get_joint_state",
-          "/device6/get_joint_state"
-        ],
-        "calibration_or_selection_allowed": false
+        "calibration_or_selection_allowed": false,
+        "canonical_name": "110826_lemniskata_gt_02"
       }
     ]
   },
@@ -265,5 +238,11 @@
     "final_bag_paths_must_not_appear_in_calibration_outputs": true,
     "recorded_odom_must_be_excluded_during_replay": true,
     "optuna_run_by_this_task": false
+  },
+  "discarded": {
+    "name": "gt_rec_02",
+    "status": "discarded_deleted",
+    "expected_input": false,
+    "used": false
   }
 }
